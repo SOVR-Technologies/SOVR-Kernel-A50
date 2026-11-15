@@ -257,6 +257,7 @@ void *lru_gen_eviction(struct page *page)
 
 void lru_gen_refault(struct page *page, void *shadow)
 {
+	bool recent;
 	int hist, tier, refs;
 	int memcg_id;
 	bool workingset;
@@ -287,13 +288,17 @@ void lru_gen_refault(struct page *page, void *shadow)
 	lruvec = mem_cgroup_lruvec(pgdat, memcg);
 	lrugen = &lruvec->lrugen;
 	min_seq = READ_ONCE(lrugen->min_seq[type]);
-	if (token != (min_seq & (EVICTION_MASK >> LRU_REFS_WIDTH)))
+	recent = token == (min_seq & (EVICTION_MASK >> LRU_REFS_WIDTH));
+
+	mod_lruvec_state(lruvec, WORKINGSET_REFAULT, delta);
+
+	if (!recent)
 		goto unlock;
 
 	hist = lru_hist_from_seq(min_seq);
 	tier = lru_tier_from_refs(refs + workingset);
 	atomic_long_add(delta, &lrugen->refaulted[hist][type][tier]);
-	mod_lruvec_state(lruvec, WORKINGSET_REFAULT, delta);
+	mod_lruvec_state(lruvec, WORKINGSET_ACTIVATE, delta);
 
 	/*
 	 * Count the following two cases as stalls:
