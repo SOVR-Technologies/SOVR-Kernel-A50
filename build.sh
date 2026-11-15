@@ -393,7 +393,7 @@ if [[ ! -z ${BUILD_KERNEL_BRANCH} ]]; then
 		fi
 	fi
 else
-	SOVR_VERSION="v4.2"
+	SOVR_VERSION="v4.3"
 	SOVR_VERSION_NUM="${SOVR_VERSION#v}"
 	if [[ ${BUILD_KERNEL_CODE} == "oneui" && ${BUILD_ANDROID_PLATFORM} == 14 ]]; then
 		SOVR_BETA_TAG=""
@@ -469,7 +469,7 @@ build_package() {
 		echo "ro.mint.build.version=${KERNEL_BUILD_VERSION}" >> "${PROP_FILE}"
 	elif [[ ${BUILD_KERNEL_BRANCH} == "sovr" ]]; then
 		echo "ro.mint.droid.beta=${SOVR_IS_BETA:-false}" >> "${PROP_FILE}"
-		echo "ro.mint.build.version=${SOVR_VERSION:-v4.2}${SOVR_BETA_TAG}" >> "${PROP_FILE}"
+		echo "ro.mint.build.version=${SOVR_VERSION:-v4.3}${SOVR_BETA_TAG}" >> "${PROP_FILE}"
 	else
 		echo "ro.mint.droid.beta=true" >> "${PROP_FILE}"
 		echo "ro.mint.build.version=${GITHUB_RUN_NUMBER}" >> "${PROP_FILE}"
