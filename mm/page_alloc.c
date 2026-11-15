@@ -253,6 +253,20 @@ compound_page_dtor * const compound_page_dtors[] = {
  */
 int min_free_kbytes = 1024;
 int user_min_free_kbytes = -1;
+#ifdef CONFIG_DISCONTIGMEM
+/*
+ * DiscontigMem defines memory ranges as separate pg_data_t even if the ranges
+ * are not on separate NUMA nodes. Functionally this works but with
+ * watermark_boost_factor, it can reclaim prematurely as the ranges can be
+ * quite small. By default, do not boost watermarks on discontigmem as in
+ * many cases very high-order allocations like THP are likely to be
+ * unsupported and the premature reclaim offsets the advantage of long-term
+ * fragmentation avoidance.
+ */
+int watermark_boost_factor __read_mostly;
+#else
+int watermark_boost_factor __read_mostly = 15000;
+#endif
 int watermark_scale_factor = 200;
 
 /*
@@ -2064,13 +2078,43 @@ static bool can_steal_fallback(unsigned int current_order, unsigned int start_or
  * of pages are free or compatible, we can change migratetype of the pageblock
  * itself, so pages freed in the future will be put on the correct free list.
  */
-static void steal_suitable_fallback(struct zone *zone, struct page *page,
-					int start_type, bool whole_block)
+static inline bool boost_watermark(struct zone *zone)
+{
+	unsigned long max_boost;
+
+	if (!watermark_boost_factor)
+		return false;
+
+	max_boost = mult_frac(zone->_watermark[WMARK_HIGH],
+			watermark_boost_factor, 10000);
+
+	/*
+	 * high watermark may be uninitialised if fragmentation occurs
+	 * very early in boot so do not boost. We do not fall
+	 * through and boost by pageblock_nr_pages as failing
+	 * allocations that early means that reclaim is not going
+	 * to help and it may even be impossible to reclaim the
+	 * boosted watermark resulting in a hang.
+	 */
+	if (!max_boost)
+		return false;
+
+	max_boost = max(pageblock_nr_pages, max_boost);
+
+	zone->watermark_boost = min(zone->watermark_boost + pageblock_nr_pages,
+		max_boost);
+
+	return true;
+}
+
+static bool steal_suitable_fallback(struct zone *zone, struct page *page,
+				    int start_type, bool whole_block)
 {
 	unsigned int current_order = page_order(page);
 	struct free_area *area;
 	int free_pages, movable_pages, alike_pages;
 	int old_block_type;
+	bool boosted = false;
 
 	old_block_type = get_pageblock_migratetype(page);
 
@@ -2086,6 +2130,13 @@ static void steal_suitable_fallback(struct zone *zone, struct page *page,
 		change_pageblock_range(page, current_order, start_type);
 		goto single_page;
 	}
+
+	/*
+	 * Boost watermarks to increase reclaim pressure to reduce the
+	 * likelihood of future fallbacks. The caller wakes kswapd after
+	 * releasing zone->lock.
+	 */
+	boosted = boost_watermark(zone);
 
 	/* We are not allowed to try stealing from the whole block */
 	if (!whole_block)
@@ -2127,11 +2178,12 @@ static void steal_suitable_fallback(struct zone *zone, struct page *page,
 			page_group_by_mobility_disabled)
 		set_pageblock_migratetype(page, start_type);
 
-	return;
+	return boosted;
 
 single_page:
 	area = &zone->free_area[current_order];
 	list_move(&page->lru, &area->free_list[start_type]);
+	return boosted;
 }
 
 /*
@@ -2303,7 +2355,8 @@ static bool unreserve_highatomic_pageblock(const struct alloc_context *ac,
  * condition simpler.
  */
 static __always_inline bool
-__rmqueue_fallback(struct zone *zone, int order, int start_migratetype)
+__rmqueue_fallback(struct zone *zone, int order, int start_migratetype,
+		   bool *boosted)
 {
 	struct free_area *area;
 	int current_order;
@@ -2361,7 +2414,9 @@ do_steal:
 	page = list_first_entry(&area->free_list[fallback_mt],
 							struct page, lru);
 
-	steal_suitable_fallback(zone, page, start_migratetype, can_steal);
+	if (steal_suitable_fallback(zone, page, start_migratetype,
+				    can_steal) && boosted)
+		*boosted = true;
 
 	trace_mm_page_alloc_extfrag(page, order, current_order,
 		start_migratetype, fallback_mt);
@@ -2384,7 +2439,7 @@ do_steal:
  * trace as intended by the page allocation.
  */
 static __always_inline struct page *
-__rmqueue(struct zone *zone, unsigned int order, int migratetype)
+__rmqueue(struct zone *zone, unsigned int order, int migratetype, bool *boosted)
 {
 	struct page *page = NULL;
 
@@ -2400,7 +2455,7 @@ __rmqueue(struct zone *zone, unsigned int order, int migratetype)
 	while (!page) {
 		page = __rmqueue_smallest(zone, order, migratetype);
 		if (unlikely(!page) &&
-		    !__rmqueue_fallback(zone, order, migratetype))
+		    !__rmqueue_fallback(zone, order, migratetype, boosted))
 			break;
 	}
 
@@ -2415,14 +2470,14 @@ __rmqueue(struct zone *zone, unsigned int order, int migratetype)
  */
 static int rmqueue_bulk(struct zone *zone, unsigned int order,
 			unsigned long count, struct list_head *list,
-			int migratetype, bool cold)
+			int migratetype, bool cold, bool *boosted)
 {
 	const bool can_resched = !preempt_count() && !irqs_disabled();
 	int i, alloced = 0, last_mod = 0;
 
 	spin_lock(&zone->lock);
 	for (i = 0; i < count; ++i) {
-		struct page *page = __rmqueue(zone, order, migratetype);
+		struct page *page = __rmqueue(zone, order, migratetype, boosted);
 		if (unlikely(page == NULL))
 			break;
 
@@ -2802,7 +2857,7 @@ int __isolate_free_page(struct page *page, unsigned int order)
 		 * watermark, because we already know our high-order page
 		 * exists.
 		 */
-		watermark = min_wmark_pages(zone) + (1UL << order);
+		watermark = zone->_watermark[WMARK_MIN] + (1UL << order);
 		if (!zone_watermark_ok(zone, 0, watermark, 0, 0))
 			return 0;
 
@@ -2859,7 +2914,7 @@ static inline void zone_statistics(struct zone *preferred_zone, struct zone *z)
 /* Remove page from the per-cpu list, caller must protect the list */
 static struct page *__rmqueue_pcplist(struct zone *zone, int migratetype,
 			bool cold, struct per_cpu_pages *pcp,
-			struct list_head *list)
+			struct list_head *list, bool *boosted)
 {
 	struct page *page;
 
@@ -2867,7 +2922,7 @@ static struct page *__rmqueue_pcplist(struct zone *zone, int migratetype,
 		if (list_empty(list)) {
 			pcp->count += rmqueue_bulk(zone, 0,
 					pcp->batch, list,
-					migratetype, cold);
+					migratetype, cold, boosted);
 			if (unlikely(list_empty(list)))
 				return NULL;
 		}
@@ -2907,7 +2962,7 @@ static struct page *__rmqueue_pcplist(struct zone *zone, int migratetype,
 static struct page *rmqueue_pcplist(struct zone *preferred_zone,
 			struct zone *zone, unsigned int order,
 			gfp_t gfp_flags, int migratetype,
-			int migratetype_rmqueue)
+			int migratetype_rmqueue, bool *boosted)
 {
 	struct per_cpu_pages *pcp;
 	struct list_head *list;
@@ -2918,7 +2973,8 @@ static struct page *rmqueue_pcplist(struct zone *preferred_zone,
 	local_irq_save(flags);
 	pcp = &this_cpu_ptr(zone->pageset)->pcp;
 	list = &pcp->lists[migratetype];
-	page = __rmqueue_pcplist(zone,  migratetype_rmqueue, cold, pcp, list);
+	page = __rmqueue_pcplist(zone, migratetype_rmqueue, cold, pcp, list,
+				 boosted);
 	if (page) {
 		__count_zid_vm_events(PGALLOC, page_zonenum(page), 1 << order);
 		zone_statistics(preferred_zone, zone);
@@ -2934,7 +2990,7 @@ static inline
 struct page *rmqueue(struct zone *preferred_zone,
 			struct zone *zone, unsigned int order,
 			gfp_t gfp_flags, unsigned int alloc_flags,
-			int migratetype)
+			int migratetype, bool *boosted)
 {
 	unsigned long flags;
 	struct page *page;
@@ -2947,7 +3003,8 @@ struct page *rmqueue(struct zone *preferred_zone,
 #endif
 	if (likely(order == 0)) {
 		page = rmqueue_pcplist(preferred_zone, zone, order,
-				gfp_flags, migratetype, migratetype_rmqueue);
+				gfp_flags, migratetype, migratetype_rmqueue,
+				boosted);
 		/*
 		 * Allocation with GFP_MOVABLE and !GFP_HIGHMEM will have
 		 * another chance of page allocation from the free list.
@@ -2974,7 +3031,8 @@ struct page *rmqueue(struct zone *preferred_zone,
 				trace_mm_page_alloc_zone_locked(page, order, migratetype);
 		}
 		if (!page)
-			page = __rmqueue(zone, order, migratetype_rmqueue);
+			page = __rmqueue(zone, order, migratetype_rmqueue,
+					 boosted);
 	} while (page && check_new_pages(page, order));
 	spin_unlock(&zone->lock);
 	if (!page)
@@ -3247,6 +3305,7 @@ get_page_from_freelist(gfp_t gfp_mask, unsigned int order, int alloc_flags,
 								ac->nodemask) {
 		struct page *page;
 		unsigned long mark;
+		bool boosted = false;
 
 		if (cpusets_enabled() &&
 			(alloc_flags & ALLOC_CPUSET) &&
@@ -3314,8 +3373,12 @@ get_page_from_freelist(gfp_t gfp_mask, unsigned int order, int alloc_flags,
 		}
 
 try_this_zone:
+		boosted = false;
 		page = rmqueue(ac->preferred_zoneref->zone, zone, order,
-				gfp_mask, alloc_flags, ac->migratetype);
+				gfp_mask, alloc_flags, ac->migratetype,
+				&boosted);
+		if (unlikely(boosted) && (alloc_flags & ALLOC_KSWAPD))
+			wakeup_kswapd(zone, 0, zone_idx(zone));
 		if (page) {
 			prep_new_page(page, order, gfp_mask, alloc_flags);
 
@@ -4180,6 +4243,12 @@ restart:
 			 */
 			compact_priority = INIT_COMPACT_PRIORITY;
 		}
+
+		if (order >= pageblock_order && (gfp_mask & __GFP_IO)) {
+			if (compact_result == COMPACT_SKIPPED ||
+			    compact_result == COMPACT_DEFERRED)
+				goto nopage;
+		}
 	}
 
 retry:
@@ -4369,6 +4438,9 @@ static inline bool prepare_alloc_pages(gfp_t gfp_mask, unsigned int order,
 
 	if (IS_ENABLED(CONFIG_CMA) && ac->migratetype == MIGRATE_MOVABLE)
 		*alloc_flags |= ALLOC_CMA;
+
+	if (gfp_mask & __GFP_KSWAPD_RECLAIM)
+		*alloc_flags |= ALLOC_KSWAPD;
 
 	return true;
 }
@@ -7226,6 +7298,7 @@ static void __setup_per_zone_wmarks(void)
 			    mult_frac(zone->managed_pages,
 				      watermark_scale_factor, 10000));
 
+		zone->watermark_boost = 0;
 		zone->_watermark[WMARK_LOW]  = min_wmark_pages(zone) +
 					low + min;
 		zone->_watermark[WMARK_HIGH] = min_wmark_pages(zone) +
@@ -7329,6 +7402,18 @@ int min_free_kbytes_sysctl_handler(struct ctl_table *table, int write,
 		user_min_free_kbytes = min_free_kbytes;
 		setup_per_zone_wmarks();
 	}
+	return 0;
+}
+
+int watermark_boost_factor_sysctl_handler(struct ctl_table *table, int write,
+	void __user *buffer, size_t *length, loff_t *ppos)
+{
+	int rc;
+
+	rc = proc_dointvec_minmax(table, write, buffer, length, ppos);
+	if (rc)
+		return rc;
+
 	return 0;
 }
 
