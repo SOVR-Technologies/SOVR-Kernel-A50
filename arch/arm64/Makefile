@@ -96,15 +96,15 @@ endif
 KBUILD_CFLAGS	+= -mgeneral-regs-only $(call cc-option,-mstrict-align)
 KBUILD_CFLAGS	+= $(lseinstr) $(brokengasinst) $(vdso32)
 
-#ifdef CONFIG_SOC_EXYNOS9610
+ifeq ($(CONFIG_SOC_EXYNOS9610), y)
 ifeq ($(cc-name),gcc)
-KBUILD_CFLAGS   += -mcpu=cortex-a73.cortex-a53 -mtune=cortex-a73.cortex-a53
+KBUILD_CFLAGS   += $(call cc-option,-mcpu=cortex-a73.cortex-a53 -mtune=cortex-a73.cortex-a53,$(call cc-option,-mcpu=cortex-a53))
 endif
 ifeq ($(cc-name),clang)
 KBUILD_CFLAGS   += -march=armv8-a+crypto+crc+sha2+aes -mtune=cortex-a73 \
                   -mcpu=cortex-a73+crypto+crc+sha2+aes
 endif
-#endif
+endif
 
 KBUILD_CFLAGS	+= -fno-asynchronous-unwind-tables
 KBUILD_CFLAGS	+= -fno-pic
