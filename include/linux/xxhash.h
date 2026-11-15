@@ -34,7 +34,7 @@
  * ("BSD").
  *
  * You can contact the author at:
- * - xxHash homepage: http://cyan4973.github.io/xxHash/
+ * - xxHash homepage: https://cyan4973.github.io/xxHash/
  * - xxHash source repository: https://github.com/Cyan4973/xxHash
  */
 
@@ -106,6 +106,29 @@ uint32_t xxh32(const void *input, size_t length, uint32_t seed);
  * Return:  The 64-bit hash of the data.
  */
 uint64_t xxh64(const void *input, size_t length, uint64_t seed);
+
+/**
+ * xxhash() - calculate wordsize hash of the input with a given seed
+ * @input:  The data to hash.
+ * @length: The length of the data to hash.
+ * @seed:   The seed can be used to alter the result predictably.
+ *
+ * If the hash does not need to be comparable between machines with
+ * different word sizes, this function will call whichever of xxh32()
+ * or xxh64() is faster.
+ *
+ * Return:  wordsize hash of the data.
+ */
+
+static inline unsigned long xxhash(const void *input, size_t length,
+				   uint64_t seed)
+{
+#if BITS_PER_LONG == 64
+       return xxh64(input, length, seed);
+#else
+       return xxh32(input, length, seed);
+#endif
+}
 
 /*-****************************
  * Streaming Hash Functions
@@ -223,7 +246,7 @@ uint64_t xxh64_digest(const struct xxh64_state *state);
  * @src: The source xxh32 state.
  * @dst: The destination xxh32 state.
  */
-#define xxh32_copy_state(dst, src) memcpy(dst, src, sizeof(*dst))
+void xxh32_copy_state(struct xxh32_state *dst, const struct xxh32_state *src);
 
 /**
  * xxh64_copy_state() - copy the source state into the destination state
@@ -231,6 +254,6 @@ uint64_t xxh64_digest(const struct xxh64_state *state);
  * @src: The source xxh64 state.
  * @dst: The destination xxh64 state.
  */
-#define xxh64_copy_state(dst, src) memcpy(dst, src, sizeof(*dst))
+void xxh64_copy_state(struct xxh64_state *dst, const struct xxh64_state *src);
 
 #endif /* XXHASH_H */
