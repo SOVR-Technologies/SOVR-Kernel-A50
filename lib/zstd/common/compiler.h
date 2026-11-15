@@ -155,7 +155,13 @@
  * - CPP17: https://en.cppreference.com/w/cpp/language/attributes/fallthrough
  * - Else: __attribute__((__fallthrough__))
  */
-#define ZSTD_FALLTHROUGH fallthrough
+#ifdef fallthrough
+# define ZSTD_FALLTHROUGH fallthrough
+#elif defined(__has_attribute) && __has_attribute(__fallthrough__)
+# define ZSTD_FALLTHROUGH __attribute__((__fallthrough__))
+#else
+# define ZSTD_FALLTHROUGH do {} while (0) /* fallthrough */
+#endif
 
 /*-**************************************************************
 *  Alignment check
