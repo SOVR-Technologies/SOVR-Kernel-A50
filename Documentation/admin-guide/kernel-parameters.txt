@@ -3101,6 +3101,11 @@
 	OSS		[HW,OSS]
 			See Documentation/sound/oss/oss-parameters.txt
 
+	page_alloc.shuffle=
+			[KNL] Boolean flag to enable or disable initial and
+			ongoing randomization of the page allocator free lists
+			(default Y when CONFIG_SHUFFLE_PAGE_ALLOCATOR=y).
+
 	page_owner=	[KNL] Boot-time page_owner enabling option.
 			Storage of the information about who allocated
 			each page is disabled in default. With this switch,

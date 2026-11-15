@@ -1897,6 +1897,21 @@ config SLAB_FREELIST_HARDENED
 	  sacrifies to harden the kernel slab allocator against common
 	  freelist exploit methods.
 
+config SHUFFLE_PAGE_ALLOCATOR
+	bool "Page allocator randomization"
+	default SLAB_FREELIST_RANDOM
+	help
+	  Randomization of the page allocator reduces the predictability
+	  of page allocations as a security hardening measure to complement
+	  SLAB_FREELIST_RANDOM, shuffling initial free memory and inserting
+	  freed MAX_ORDER-1 blocks randomly at either end of the freelist.
+
+	  Shuffling is enabled by default when configured and can be
+	  controlled via the 'page_alloc.shuffle=0|1' kernel command line
+	  parameter.
+
+	  Say Y if unsure.
+
 config SLUB_CPU_PARTIAL
 	default n
 	depends on SLUB && SMP
