@@ -25,6 +25,7 @@
 #include <linux/err.h>
 #include <linux/page_ref.h>
 #include <linux/memremap.h>
+#include <linux/jump_label.h>
 
 struct mempolicy;
 struct anon_vma;
@@ -845,6 +846,25 @@ static inline bool is_device_public_page(const struct page *page)
 	return false;
 }
 #endif /* CONFIG_DEVICE_PRIVATE || CONFIG_DEVICE_PUBLIC */
+
+#ifdef CONFIG_INIT_ON_ALLOC_DEFAULT_ON
+DECLARE_STATIC_KEY_TRUE(init_on_alloc);
+#else
+DECLARE_STATIC_KEY_FALSE(init_on_alloc);
+#endif
+
+extern void __init init_on_alloc_init(void);
+
+static inline bool want_init_on_alloc(gfp_t flags)
+{
+#ifdef CONFIG_INIT_ON_ALLOC_DEFAULT_ON
+	if (static_branch_likely(&init_on_alloc))
+#else
+	if (static_branch_unlikely(&init_on_alloc))
+#endif
+		return true;
+	return !!(flags & __GFP_ZERO);
+}
 
 
 /* 127: arbitrary random number, small enough to assemble well */

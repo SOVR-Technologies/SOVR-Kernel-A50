@@ -533,6 +533,7 @@ void __init __weak thread_stack_cache_init(void)
 static void __init mm_init(void)
 {
 	set_memsize_kernel_type(MEMSIZE_KERNEL_MM_INIT);
+	init_on_alloc_init();
 	/*
 	 * page_ext requires contiguous pages,
 	 * bigger than MAX_ORDER unless SPARSEMEM.

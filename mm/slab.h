@@ -463,6 +463,23 @@ static inline void slab_post_alloc_hook(struct kmem_cache *s, gfp_t flags,
 		memcg_kmem_put_cache(s);
 }
 
+static inline bool slab_want_init_on_alloc(gfp_t flags, struct kmem_cache *c)
+{
+#ifdef CONFIG_INIT_ON_ALLOC_DEFAULT_ON
+	if (static_branch_likely(&init_on_alloc)) {
+#else
+	if (static_branch_unlikely(&init_on_alloc)) {
+#endif
+		if (c->ctor)
+			return false;
+		if (c->flags & (SLAB_TYPESAFE_BY_RCU | SLAB_POISON |
+				 SLAB_RED_ZONE))
+			return !!(flags & __GFP_ZERO);
+		return true;
+	}
+	return !!(flags & __GFP_ZERO);
+}
+
 #ifndef CONFIG_SLOB
 /*
  * The slab lists for all objects.
