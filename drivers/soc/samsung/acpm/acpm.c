@@ -66,12 +66,24 @@ static int handle_dynamic_plugin(struct device_node *node, unsigned int id, unsi
 	return ret;
 }
 
-static void firmware_load(void *base, const char *firmware, int size)
+static void firmware_load(void __iomem *base, const char *firmware, int size)
 {
-	memcpy(base, firmware, size);
+	memcpy_toio(base, firmware, size);
 }
 
-static int firmware_update(struct device *dev, void *fw_base, const char *fw_name)
+static void acpm_read_fw_name(char *dst, const void __iomem *src, size_t size)
+{
+	size_t i;
+
+	for (i = 0; i < size - 1; i++) {
+		dst[i] = readb(src + i);
+		if (!dst[i])
+			return;
+	}
+	dst[size - 1] = 0;
+}
+
+static int firmware_update(struct device *dev, void __iomem *fw_base, const char *fw_name)
 {
 	const struct firmware *fw_entry = NULL;
 	int err;
@@ -111,6 +123,8 @@ static int plugins_init(void)
 			(plugins[i].is_attached == 1 && plugins[i].stay_attached == 0)) {
 
 			if (plugins[i].is_attached == 0 && plugins[i].stay_attached == 1) {
+				const char *dt_fw_name = NULL;
+
 				fw_name = (const char *)(acpm_srambase + plugins[i].fw_name);
 				if (!plugins[i].fw_name) {
 					dev_err(exynos_acpm->dev, "fw_name missing on plugins %d.\n", plugins[i].id);
@@ -134,14 +148,16 @@ static int plugins_init(void)
 					if (plugin_id != i)
 						continue;
 
-					if (of_property_read_string(child, "fw-name", &fw_name)) {
+					if (of_property_read_string(child, "fw-name", &dt_fw_name)) {
 						dev_err(exynos_acpm->dev, "fw name of plugin %d is invalid in DT.\n", i);
 						return -EINVAL;
 					}
 				}
 
-				strncpy(name, fw_name, 50);
-				name[49]= 0;
+				if (dt_fw_name)
+					strlcpy(name, dt_fw_name, sizeof(name));
+				else
+					acpm_read_fw_name(name, (const void __iomem *)fw_name, sizeof(name));
 
 				firmware_update(exynos_acpm->dev, fw_base_addr, name);
 			}
@@ -154,13 +170,14 @@ static int plugins_init(void)
 		} else if (plugins[i].is_attached == 1 && plugins[i].stay_attached == 1) {
 			fw_name = (const char *)(acpm_srambase + plugins[i].fw_name);
 
-			if (plugins[i].fw_name && fw_name &&
-					(strstr(fw_name, "DVFS") || strstr(fw_name, "dvfs"))) {
-
-				dvfs_base_addr = acpm_srambase + (plugins[i].base_addr & ~0x1);
-				prop = of_get_property(exynos_acpm->dev->of_node, "fvmap_offset", &len);
-				if (prop)
-					offset = be32_to_cpup(prop);
+			if (plugins[i].fw_name && fw_name) {
+				acpm_read_fw_name(name, (const void __iomem *)fw_name, sizeof(name));
+				if (strstr(name, "DVFS") || strstr(name, "dvfs")) {
+					dvfs_base_addr = acpm_srambase + (plugins[i].base_addr & ~0x1);
+					prop = of_get_property(exynos_acpm->dev->of_node, "fvmap_offset", &len);
+					if (prop)
+						offset = be32_to_cpup(prop);
+				}
 			}
 		}
 	}
