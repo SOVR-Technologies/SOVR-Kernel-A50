@@ -762,7 +762,7 @@ int contexthub_ipc_write_event(struct contexthub_ipc_info *ipc,
 		/* handle ipc */
 		switch (event) {
 		case MAILBOX_EVT_ERASE_SHARED:
-			memset(ipc_get_base(IPC_REG_SHARED), 0, ipc_get_offset(IPC_REG_SHARED));
+			memset_io(ipc_get_base(IPC_REG_SHARED), 0, ipc_get_offset(IPC_REG_SHARED));
 			break;
 		case MAILBOX_EVT_DUMP_STATUS:
 			/* dump nanohub kernel status */
@@ -1050,7 +1050,7 @@ int contexthub_download_image(struct contexthub_ipc_info *ipc, enum ipc_region r
 			__func__, reg == IPC_REG_BL);
 		return ret;
 	}
-	memcpy(ipc_get_base(reg), entry->data, entry->size);
+	memcpy_toio(ipc_get_base(reg), entry->data, entry->size);
 	dev_info(ipc->dev, "%s: bl:%d, bin(size:%d) on %lx\n",
 		 __func__, reg == IPC_REG_BL, (int)entry->size, (unsigned long)ipc_get_base(reg));
 	release_firmware(entry);
