@@ -193,6 +193,12 @@ config HARDENED_USERCOPY_PAGESPAN
 	  been removed. This config is intended to be used only while
 	  trying to find such users.
 
+config ZERO_CALL_USED_REGS
+	bool "Enable register zeroing on function exit"
+	help
+	  At the end of functions, zero any caller-used register contents
+	  to avoid leaking information and reduce available ROP gadgets.
+
 config INIT_ON_ALLOC_DEFAULT_ON
 	bool "Enable heap memory zeroing on allocation by default"
 	help
