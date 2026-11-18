@@ -155,6 +155,15 @@ KBUILD_LDFLAGS_MODULE	+= -plugin-opt=-code-model=large
 endif
 endif
 
+ifeq ($(CONFIG_LTO_CLANG), y)
+# Clang omits target-features on outlined .inline helpers under LTO,
+# which otherwise lets LTO codegen emit NEON/FP instructions in kernel code.
+LDFLAGS		+= -plugin-opt=-mattr=+v8a,+crc,+strict-align,-fp-armv8,-neon
+ifeq ($(CONFIG_SOC_EXYNOS9610), y)
+LDFLAGS		+= -plugin-opt=-mcpu=cortex-a73
+endif
+endif
+
 ifeq ($(CONFIG_ARM64_MODULE_PLTS),y)
 KBUILD_LDFLAGS_MODULE	+= -T $(srctree)/arch/arm64/kernel/module.lds
 endif
