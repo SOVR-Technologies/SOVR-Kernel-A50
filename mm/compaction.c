@@ -1845,6 +1845,64 @@ static isolate_migrate_t isolate_migratepages(struct compact_control *cc)
  * order == -1 is expected when compacting via
  * /proc/sys/vm/compact_memory
  */
+#ifdef CONFIG_TRANSPARENT_HUGEPAGE
+#define COMPACTION_HPAGE_ORDER	HPAGE_PMD_ORDER
+#else
+#define COMPACTION_HPAGE_ORDER	(PMD_SHIFT - PAGE_SHIFT)
+#endif
+
+static unsigned int fragmentation_score_zone(struct zone *zone)
+{
+	return extfrag_for_order(zone, COMPACTION_HPAGE_ORDER);
+}
+
+static unsigned int fragmentation_score_zone_weighted(struct zone *zone)
+{
+	unsigned long score;
+	unsigned long present = zone->present_pages;
+	unsigned long node_present = zone->zone_pgdat->node_present_pages;
+
+	if (!node_present)
+		return 0;
+	score = present * fragmentation_score_zone(zone);
+	return div64_ul(score, node_present);
+}
+
+static unsigned int fragmentation_score_node(pg_data_t *pgdat)
+{
+	unsigned int score = 0;
+	int zoneid;
+
+	for (zoneid = 0; zoneid < MAX_NR_ZONES; zoneid++) {
+		struct zone *zone = &pgdat->node_zones[zoneid];
+
+		if (!populated_zone(zone))
+			continue;
+		score += fragmentation_score_zone_weighted(zone);
+	}
+
+	return score;
+}
+
+static unsigned int fragmentation_score_wmark(pg_data_t *pgdat, bool low)
+{
+	unsigned int wmark_low;
+
+	wmark_low = 100 - READ_ONCE(sysctl_compaction_proactiveness);
+	return low ? wmark_low : min(wmark_low + 10U, 100U);
+}
+
+static bool should_proactive_compact_node(pg_data_t *pgdat)
+{
+	unsigned int wmark_high;
+
+	if (!READ_ONCE(sysctl_compaction_proactiveness))
+		return false;
+
+	wmark_high = fragmentation_score_wmark(pgdat, false);
+	return fragmentation_score_node(pgdat) > wmark_high;
+}
+
 static inline bool is_via_compact_memory(int order)
 {
 	return order == -1;
@@ -1874,6 +1932,14 @@ static enum compact_result __compact_finished(struct compact_control *cc)
 			return COMPACT_COMPLETE;
 		else
 			return COMPACT_PARTIAL_SKIPPED;
+	}
+
+	if (cc->proactive_compaction) {
+		unsigned int score, wmark_low;
+
+		score = fragmentation_score_zone(cc->zone);
+		wmark_low = fragmentation_score_wmark(cc->zone->zone_pgdat, true);
+		return (score > wmark_low) ? COMPACT_CONTINUE : COMPACT_SUCCESS;
 	}
 
 	if (is_via_compact_memory(cc->order))
@@ -2452,6 +2518,26 @@ static void compact_nodes(void)
 
 /* The written value is actually unused, all memory is compacted */
 int sysctl_compact_memory;
+unsigned int __read_mostly sysctl_compaction_proactiveness = 20;
+
+int compaction_proactiveness_sysctl_handler(struct ctl_table *table, int write,
+		void __user *buffer, size_t *length, loff_t *ppos)
+{
+	int ret, nid;
+
+	ret = proc_dointvec_minmax(table, write, buffer, length, ppos);
+	if (ret || !write)
+		return ret;
+
+	for_each_online_node(nid) {
+		pg_data_t *pgdat = NODE_DATA(nid);
+
+		if (waitqueue_active(&pgdat->kcompactd_wait))
+			wake_up_interruptible(&pgdat->kcompactd_wait);
+	}
+
+	return 0;
+}
 
 /*
  * This is the entry point for compacting all nodes via
@@ -2632,14 +2718,44 @@ void wakeup_kcompactd(pg_data_t *pgdat, int order, int classzone_idx)
 	wake_up_interruptible(&pgdat->kcompactd_wait);
 }
 
+#define HPAGE_FRAG_CHECK_INTERVAL_MSEC	(5000)
+#define COMPACT_PROACTIVE_BACKOFF_MSEC	(30000)
+
+static void proactive_compact_node(pg_data_t *pgdat)
+{
+	int zoneid;
+	struct zone *zone;
+	struct compact_control cc = {
+		.order = -1,
+		.mode = MIGRATE_SYNC_LIGHT,
+		.ignore_skip_hint = true,
+		.whole_zone = true,
+		.gfp_mask = GFP_KERNEL,
+		.proactive_compaction = true,
+	};
+
+	for (zoneid = 0; zoneid < MAX_NR_ZONES; zoneid++) {
+		zone = &pgdat->node_zones[zoneid];
+		if (!populated_zone(zone))
+			continue;
+
+		cc.zone = zone;
+		compact_zone(&cc, NULL);
+
+		VM_BUG_ON(!list_empty(&cc.freepages));
+		VM_BUG_ON(!list_empty(&cc.migratepages));
+	}
+}
+
 /*
  * The background compaction daemon, started as a kernel thread
  * from the init process.
  */
 static int kcompactd(void *p)
 {
-	pg_data_t *pgdat = (pg_data_t*)p;
+	pg_data_t *pgdat = (pg_data_t *)p;
 	struct task_struct *tsk = current;
+	unsigned long next_proactive_jiffies = jiffies;
 
 	const struct cpumask *cpumask = cpumask_of_node(pgdat->node_id);
 
@@ -2655,8 +2771,26 @@ static int kcompactd(void *p)
 		unsigned long pflags;
 
 		trace_mm_compaction_kcompactd_sleep(pgdat->node_id);
-		wait_event_freezable(pgdat->kcompactd_wait,
-				kcompactd_work_requested(pgdat));
+		if (!wait_event_freezable_timeout(pgdat->kcompactd_wait,
+				kcompactd_work_requested(pgdat),
+				READ_ONCE(sysctl_compaction_proactiveness) ?
+				msecs_to_jiffies(HPAGE_FRAG_CHECK_INTERVAL_MSEC) :
+				MAX_SCHEDULE_TIMEOUT)) {
+			if (time_after_eq(jiffies, next_proactive_jiffies) &&
+			    should_proactive_compact_node(pgdat)) {
+				unsigned int prev_score, next_score;
+
+				prev_score = fragmentation_score_node(pgdat);
+				psi_memstall_enter(&pflags);
+				proactive_compact_node(pgdat);
+				psi_memstall_leave(&pflags);
+				next_score = fragmentation_score_node(pgdat);
+				if (next_score >= prev_score)
+					next_proactive_jiffies = jiffies +
+						msecs_to_jiffies(COMPACT_PROACTIVE_BACKOFF_MSEC);
+			}
+			continue;
+		}
 
 		psi_memstall_enter(&pflags);
 		kcompactd_do_work(pgdat);
