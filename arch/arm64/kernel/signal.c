@@ -30,6 +30,12 @@
 #include <linux/tracehook.h>
 #include <linux/ratelimit.h>
 #include <linux/syscalls.h>
+#ifdef CONFIG_RANDOMIZE_KSTACK_OFFSET
+#include <linux/init.h>
+#include <linux/jump_label.h>
+#include <linux/percpu.h>
+#include <linux/random.h>
+#endif
 
 #include <asm/debug-monitors.h>
 #include <asm/elf.h>
@@ -40,6 +46,49 @@
 #include <asm/ptrace.h>
 #include <asm/signal32.h>
 #include <asm/vdso.h>
+
+#ifdef CONFIG_RANDOMIZE_KSTACK_OFFSET
+DEFINE_PER_CPU(u32, kstack_offset);
+
+#ifdef CONFIG_RANDOMIZE_KSTACK_OFFSET_DEFAULT
+static DEFINE_STATIC_KEY_TRUE(randomize_kstack_offset);
+static bool _randomize_kstack_offset __initdata = true;
+#else
+static DEFINE_STATIC_KEY_FALSE(randomize_kstack_offset);
+static bool _randomize_kstack_offset __initdata = false;
+#endif
+
+static int __init early_randomize_kstack_offset(char *buf)
+{
+	if (!buf)
+		return -EINVAL;
+	return kstrtobool(buf, &_randomize_kstack_offset);
+}
+early_param("randomize_kstack_offset", early_randomize_kstack_offset);
+
+static int __init init_kstack_offset_seeds(void)
+{
+	int cpu;
+
+	if (!_randomize_kstack_offset) {
+		if (IS_ENABLED(CONFIG_RANDOMIZE_KSTACK_OFFSET_DEFAULT))
+			static_branch_disable(&randomize_kstack_offset);
+		for_each_possible_cpu(cpu)
+			per_cpu(kstack_offset, cpu) = 0;
+		pr_info("kstack offset randomization: off\n");
+		return 0;
+	}
+
+	if (!IS_ENABLED(CONFIG_RANDOMIZE_KSTACK_OFFSET_DEFAULT))
+		static_branch_enable(&randomize_kstack_offset);
+
+	for_each_possible_cpu(cpu)
+		per_cpu(kstack_offset, cpu) = prandom_u32() | 1U;
+	pr_info("kstack offset randomization: on\n");
+	return 0;
+}
+late_initcall(init_kstack_offset_seeds);
+#endif
 
 /*
  * Do a signal return; undo the signal stack. These are aligned to 128-bit.
@@ -779,4 +828,12 @@ asmlinkage void do_notify_resume(struct pt_regs *regs,
 		local_irq_disable();
 		thread_flags = READ_ONCE(current_thread_info()->flags);
 	} while (thread_flags & _TIF_WORK_MASK);
+#ifdef CONFIG_RANDOMIZE_KSTACK_OFFSET
+#ifdef CONFIG_RANDOMIZE_KSTACK_OFFSET_DEFAULT
+	if (static_branch_likely(&randomize_kstack_offset))
+#else
+	if (static_branch_unlikely(&randomize_kstack_offset))
+#endif
+		raw_cpu_write(kstack_offset, prandom_u32() | 1U);
+#endif
 }

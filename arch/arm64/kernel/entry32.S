@@ -31,12 +31,20 @@
  */
 
 ENTRY(compat_sys_sigreturn_wrapper)
+#ifdef CONFIG_RANDOMIZE_KSTACK_OFFSET
+	mov	x0, x24
+#else
 	mov	x0, sp
+#endif
 	b	compat_sys_sigreturn
 ENDPROC(compat_sys_sigreturn_wrapper)
 
 ENTRY(compat_sys_rt_sigreturn_wrapper)
+#ifdef CONFIG_RANDOMIZE_KSTACK_OFFSET
+	mov	x0, x24
+#else
 	mov	x0, sp
+#endif
 	b	compat_sys_rt_sigreturn
 ENDPROC(compat_sys_rt_sigreturn_wrapper)
 
