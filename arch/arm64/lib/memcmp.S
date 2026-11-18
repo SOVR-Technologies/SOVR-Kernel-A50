@@ -117,6 +117,9 @@ L(ret_eq):
 	.p2align 4
 	/* Compare up to 8 bytes.  Limit is [-8..-1].  */
 L(less8):
+	orr	tmp1, src1, src2
+	tst	tmp1, #3
+	b.ne	L(byte_less8)
 	adds	limit, limit, 4
 	b.lo	L(less4)
 	ldr	data1w, [src1], 4
@@ -134,5 +137,10 @@ L(byte_loop):
 	ccmp	data1w, data2w, 0, ne	/* NZCV = 0b0000.  */
 	b.eq	L(byte_loop)
 	sub	result, data1w, data2w
+	ret
+L(byte_less8):
+	adds	limit, limit, 8
+	b.ne	L(byte_loop)
+	mov	result, #0
 	ret
 ENDPIPROC(memcmp)
