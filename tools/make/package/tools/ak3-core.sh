@@ -426,7 +426,9 @@ flash_generic() {
   done;
 
   if [ "$img" -a ! -f ${1}_flashed ]; then
-    for path in /dev/block/by-name /dev/block/bootdevice/by-name /dev/block/mapper; do
+    local blockdir;
+    [ "$block" ] && blockdir=$(dirname "$block");
+    for path in /dev/block/by-name /dev/block/bootdevice/by-name $blockdir /dev/block/platform/*/by-name /dev/block/platform/*/*/by-name /dev/block/mapper; do
       for file in $1 $1$slot; do
         if [ -e $path/$file ]; then
           imgblock=$path/$file;
@@ -434,6 +436,9 @@ flash_generic() {
         fi;
       done;
     done;
+    if [ ! "$imgblock" -a "$1" == "dtb" -a "$dtbblock" -a -e "$dtbblock" ]; then
+      imgblock=$dtbblock;
+    fi;
     if [ ! "$imgblock" ]; then
       abort "$1 partition could not be found. Aborting...";
     fi;

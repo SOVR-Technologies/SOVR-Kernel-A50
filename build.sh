@@ -485,7 +485,20 @@ build_package() {
 	echo "ro.mint.device.name3=${BUILD_DEVICE_NAME}dd" >> "${PROP_FILE}"
 	echo "ro.mint.device.name4=${BUILD_DEVICE_NAME}ser" >> "${PROP_FILE}"
 	echo "ro.mint.device.name5=${BUILD_DEVICE_NAME}ltn" >> "${PROP_FILE}"
-	echo "ro.mint.device.name6=${BUILD_DEVICE_NAME}*" >> "${PROP_FILE}"
+	if [[ "${BUILD_DEVICE_NAME}" == "a50" ]]; then
+		echo "ro.mint.device.name6=a50ub" >> "${PROP_FILE}"
+		echo "ro.mint.device.name7=a50x" >> "${PROP_FILE}"
+		echo "ro.mint.device.name8=a505f" >> "${PROP_FILE}"
+		echo "ro.mint.device.name9=a505fn" >> "${PROP_FILE}"
+		echo "ro.mint.device.name10=a505g" >> "${PROP_FILE}"
+		echo "ro.mint.device.name11=a505gn" >> "${PROP_FILE}"
+		echo "ro.mint.device.name12=a505gt" >> "${PROP_FILE}"
+		echo "ro.mint.device.name13=a505n" >> "${PROP_FILE}"
+		echo "ro.mint.device.name14=a505u" >> "${PROP_FILE}"
+		echo "ro.mint.device.name15=a505u1" >> "${PROP_FILE}"
+		echo "ro.mint.device.name16=a505w" >> "${PROP_FILE}"
+		echo "ro.mint.device.name17=a505yn" >> "${PROP_FILE}"
+	fi
 
 	cd "${PKG_STAGE}"
 	zip -9 -r ./${FILE_OUTPUT} ./* 2>&1 | sed 's/^/     /'

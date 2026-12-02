@@ -139,6 +139,25 @@ umount /vendor
 ## AnyKernel boot install
 split_boot;
 
+# Verify DTB partition exists before modifying /boot to avoid boot/dtb mismatch on abort
+if [ -f "$home/dtb.img" -o -f "$home/dtb" ]; then
+  dtb_found="";
+  dtb_bdir="";
+  [ "$block" ] && dtb_bdir=$(dirname "$block");
+  for dpath in /dev/block/by-name /dev/block/bootdevice/by-name $dtb_bdir /dev/block/platform/*/by-name /dev/block/platform/*/*/by-name /dev/block/mapper; do
+    for dfile in dtb dtb$slot; do
+      if [ -e "$dpath/$dfile" ]; then
+        dtb_found="$dpath/$dfile";
+        break 2;
+      fi;
+    done;
+  done;
+  [ ! "$dtb_found" -a "$dtbblock" -a -e "$dtbblock" ] && dtb_found="$dtbblock";
+  if [ ! "$dtb_found" ]; then
+    abort "dtb partition could not be found. Aborting before modifying boot...";
+  fi;
+fi;
+
 flash_boot;
 
 # Flash dtb
