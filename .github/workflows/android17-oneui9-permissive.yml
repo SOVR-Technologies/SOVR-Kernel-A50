@@ -20,7 +20,9 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Install build dependencies
+        shell: bash
         run: |
+          set -euo pipefail
           sudo apt-get update
           sudo apt-get install -y \
             bc binutils-arm-linux-gnueabi bison build-essential bzip2 \
@@ -60,9 +62,11 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          # build.sh moves Image into the flashable ZIP during packaging.
           test -s tools/make/boot.img
           test -s .config
+          grep -q '^CONFIG_SECURITY_SELINUX=y$' .config
+          grep -q '^CONFIG_MINT_PLATFORM_VERSION=17$' .config
+
           shopt -s nullglob
           packages=(SOVR-Kernel-*.zip)
           if (( ${#packages[@]} != 1 )); then
@@ -70,97 +74,16 @@ jobs:
             printf '%s\n' "${packages[@]}"
             exit 1
           fi
-          test -s "${packages[0]}"
-          unzip -l "${packages[0]}" | grep -Eq '[[:space:]]Image
-      - name: Upload boot image, flashable ZIP and configuration
-        uses: actions/upload-artifact@v4
-        with:
-          name: SOVR-A50-Android17-OneUI9-Permissive
-          if-no-files-found: error
-          path: |
-            tools/make/boot.img
-            MintBeta-*.zip
-            .config
 
-          unzip -l "${packages[0]}" | grep -Eq '[[:space:]]dtb.img
-      - name: Upload boot image, flashable ZIP and configuration
-        uses: actions/upload-artifact@v4
-        with:
-          name: SOVR-A50-Android17-OneUI9-Permissive
-          if-no-files-found: error
-          path: |
-            tools/make/boot.img
-            MintBeta-*.zip
-            .config
+          package="${packages[0]}"
+          test -s "$package"
+          unzip -Z1 "$package" | grep -Fxq 'Image'
+          unzip -Z1 "$package" | grep -Fxq 'dtb.img'
+          unzip -p "$package" mint.prop | grep -q '^ro.mint.droid.android=17$'
+          unzip -p "$package" mint.prop | grep -q '^ro.mint.droid.selinux=Permissive$'
+          strings tools/make/boot.img | grep -q 'androidboot.selinux=permissive'
 
-          grep -E '^(CONFIG_SECURITY_SELINUX|CONFIG_ALWAYS_PERMIT|CONFIG_ALWAYS_ENFORCE|CONFIG_MINT_PLATFORM_VERSION|CONFIG_RT_GROUP_SCHED|CONFIG_MALI_BIFROST_R38P1)=' .config || true
-          grep -q '^CONFIG_SECURITY_SELINUX=y
-      - name: Upload boot image, flashable ZIP and configuration
-        uses: actions/upload-artifact@v4
-        with:
-          name: SOVR-A50-Android17-OneUI9-Permissive
-          if-no-files-found: error
-          path: |
-            tools/make/boot.img
-            MintBeta-*.zip
-            .config
- .config
-          grep -q '^CONFIG_ALWAYS_PERMIT=y
-      - name: Upload boot image, flashable ZIP and configuration
-        uses: actions/upload-artifact@v4
-        with:
-          name: SOVR-A50-Android17-OneUI9-Permissive
-          if-no-files-found: error
-          path: |
-            tools/make/boot.img
-            MintBeta-*.zip
-            .config
- .config
-          grep -q '^# CONFIG_ALWAYS_ENFORCE is not set
-      - name: Upload boot image, flashable ZIP and configuration
-        uses: actions/upload-artifact@v4
-        with:
-          name: SOVR-A50-Android17-OneUI9-Permissive
-          if-no-files-found: error
-          path: |
-            tools/make/boot.img
-            MintBeta-*.zip
-            .config
- .config
-          grep -q '^CONFIG_MINT_PLATFORM_VERSION=17
-      - name: Upload boot image, flashable ZIP and configuration
-        uses: actions/upload-artifact@v4
-        with:
-          name: SOVR-A50-Android17-OneUI9-Permissive
-          if-no-files-found: error
-          path: |
-            tools/make/boot.img
-            MintBeta-*.zip
-            .config
- .config
-          grep -q '^# CONFIG_RT_GROUP_SCHED is not set
-      - name: Upload boot image, flashable ZIP and configuration
-        uses: actions/upload-artifact@v4
-        with:
-          name: SOVR-A50-Android17-OneUI9-Permissive
-          if-no-files-found: error
-          path: |
-            tools/make/boot.img
-            MintBeta-*.zip
-            .config
- .config
-          grep -q '^CONFIG_MALI_BIFROST_R38P1=y
-      - name: Upload boot image, flashable ZIP and configuration
-        uses: actions/upload-artifact@v4
-        with:
-          name: SOVR-A50-Android17-OneUI9-Permissive
-          if-no-files-found: error
-          path: |
-            tools/make/boot.img
-            MintBeta-*.zip
-            .config
- .config
-          echo "Android 17 One UI 9 permissive kernel image, ZIP and configuration verified."
+          echo "Android 17 One UI 9 permissive kernel image and ZIP verified."
 
       - name: Upload boot image, flashable ZIP and configuration
         uses: actions/upload-artifact@v4
@@ -169,5 +92,5 @@ jobs:
           if-no-files-found: error
           path: |
             tools/make/boot.img
-            MintBeta-*.zip
+            SOVR-Kernel-*.zip
             .config
