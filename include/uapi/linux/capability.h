@@ -366,8 +366,16 @@ struct vfs_ns_cap_data {
 
 #define CAP_AUDIT_READ		37
 
+/* Allow performance monitoring without full CAP_SYS_ADMIN. */
+#define CAP_PERFMON          38
 
-#define CAP_LAST_CAP         CAP_AUDIT_READ
+/* Allow BPF operations that are not already covered by CAP_SYS_ADMIN. */
+#define CAP_BPF              39
+
+/* Allow checkpoint/restore related operations. */
+#define CAP_CHECKPOINT_RESTORE 40
+
+#define CAP_LAST_CAP         CAP_CHECKPOINT_RESTORE
 
 #define cap_valid(x) ((x) >= 0 && (x) <= CAP_LAST_CAP)
 
