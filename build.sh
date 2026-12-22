@@ -77,8 +77,29 @@ verify_toolchain() {
 	script_echo " "
 
 	if [[ ${BUILD_PREF_COMPILER_VERSION} == 'neutron' ]]; then
-		AOSP_CLANG="$HOME/toolchains/neutron-clang"
-		if [[ -d "${AOSP_CLANG}" ]]; then
+		AOSP_CLANG="${NEUTRON_CLANG_DIR:-$HOME/toolchains/neutron-clang}"
+
+		# GitHub-hosted runners start with an empty toolchain cache on a cache miss.
+		# Bootstrap Neutron Clang with its supported AntMan installer instead of
+		# aborting before compilation. Keep the install path aligned with CI cache.
+		if [[ ! -x "${AOSP_CLANG}/bin/clang" ]]; then
+			script_echo "I: Neutron Clang missing; bootstrapping with AntMan..."
+			mkdir -p "${AOSP_CLANG}"
+			if ! command -v curl >/dev/null 2>&1 || ! command -v wget >/dev/null 2>&1; then
+				script_echo "E: curl and wget are required to install Neutron Clang."
+				exit_script
+			fi
+			curl -fL --retry 3 --retry-delay 2 \\
+				"https://raw.githubusercontent.com/Neutron-Toolchains/antman/main/antman" \\
+				-o "${AOSP_CLANG}/antman"
+			chmod +x "${AOSP_CLANG}/antman"
+			(
+				cd "${AOSP_CLANG}"
+				./antman -S=latest --noconfirm
+			)
+		fi
+
+		if [[ -x "${AOSP_CLANG}/bin/clang" ]]; then
 			script_echo "I: Using Neutron Clang (LLVM 22+) toolchain from ${AOSP_CLANG}"
 			export PATH="${AOSP_CLANG}/bin:${TOOLCHAIN_EXT}/bin:$PATH"
 			export LD_LIBRARY_PATH="${AOSP_CLANG}/lib:${AOSP_CLANG}/lib64:${TOOLCHAIN_EXT}/lib:$LD_LIBRARY_PATH"
