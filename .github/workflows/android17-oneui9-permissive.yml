@@ -56,7 +56,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          ./build.sh --automated --device a50 --variant oneui --android 17 --permissive
+          # The upstream build script selects its MintBeta filename whenever GITHUB_REF is set.
+          # Clear only GITHUB_REF so its SOVR naming path is used; keep GitHub Actions metadata intact.
+          env -u GITHUB_REF ./build.sh --automated --device a50 --variant oneui --android 17 --permissive
 
       - name: Verify kernel configuration and outputs
         shell: bash
