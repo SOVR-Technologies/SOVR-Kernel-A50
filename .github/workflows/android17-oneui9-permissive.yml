@@ -25,13 +25,31 @@ jobs:
           sudo apt-get install -y \
             bc bison build-essential bzip2 flex git jq \
             lib32stdc++6 libc6-dev-i386 libelf-dev libncurses-dev \
-            libssl-dev python3 unzip zip
+            libssl-dev python3 unzip zip curl wget zstd
 
       - name: Cache Neutron toolchain
         uses: actions/cache@v4
         with:
-          path: toolchain
-          key: sovr-a50-neutron-clang-android17-v1
+          path: ~/toolchains/neutron-clang
+          key: sovr-a50-neutron-clang-android17-v2
+          restore-keys: |
+            sovr-a50-neutron-clang-android17-
+
+      - name: Install Neutron Clang when cache is empty
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/toolchains/neutron-clang"
+          cd "$HOME/toolchains/neutron-clang"
+          if [[ ! -x bin/clang ]]; then
+            curl -fL --retry 3 --retry-delay 2 \\
+              https://raw.githubusercontent.com/Neutron-Toolchains/antman/main/antman \\
+              -o antman
+            chmod +x antman
+            ./antman -S=latest --noconfirm
+          fi
+          test -x bin/clang
+          bin/clang --version
 
       - name: Build Android 17 One UI kernel (SELinux Permissive)
         shell: bash
