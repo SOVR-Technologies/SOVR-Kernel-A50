@@ -232,6 +232,8 @@ merge_config() {
 }
 
 set_android_version() {
+	# Keep the kernel build metadata aligned with the Android userspace target.
+	PLATFORM_VERSION="${BUILD_ANDROID_PLATFORM}.0.0"
 	echo "CONFIG_MINT_PLATFORM_VERSION=${BUILD_ANDROID_PLATFORM}" >> "${BUILD_CONFIG_DIR}/${BUILD_DEVICE_TMP_CONFIG}"
 }
 
@@ -476,7 +478,7 @@ build_package() {
 	fi
 
 	echo "ro.mint.droid.android=${BUILD_ANDROID_PLATFORM}" >> "${PROP_FILE}"
-	echo "ro.mint.droid.platform=11-16" >> "${PROP_FILE}"
+	echo "ro.mint.droid.platform=11-17" >> "${PROP_FILE}"
 	echo "ro.mint.droid.selinux=${FILE_NAME_SELINUX}" >> "${PROP_FILE}"
 
 	# Device support
