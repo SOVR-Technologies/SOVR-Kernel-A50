@@ -23,7 +23,8 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y \
-            bc bison build-essential bzip2 flex git jq \
+            bc binutils-arm-linux-gnueabi bison build-essential bzip2 \
+            flex gcc-arm-linux-gnueabi git jq \
             lib32stdc++6 libc6-dev-i386 libelf-dev libncurses-dev \
             libssl-dev python3 unzip zip curl wget zstd
 
