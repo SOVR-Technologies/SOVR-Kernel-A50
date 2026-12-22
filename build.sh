@@ -89,9 +89,7 @@ verify_toolchain() {
 				script_echo "E: curl and wget are required to install Neutron Clang."
 				exit_script
 			fi
-			curl -fL --retry 3 --retry-delay 2 \\
-				"https://raw.githubusercontent.com/Neutron-Toolchains/antman/main/antman" \\
-				-o "${AOSP_CLANG}/antman"
+			curl -fL --retry 3 --retry-delay 2 -o "${AOSP_CLANG}/antman" "https://raw.githubusercontent.com/Neutron-Toolchains/antman/main/antman"
 			chmod +x "${AOSP_CLANG}/antman"
 			(
 				cd "${AOSP_CLANG}"
