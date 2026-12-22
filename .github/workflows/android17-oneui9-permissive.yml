@@ -1,0 +1,65 @@
+name: SOVR Kernel - Android 17 One UI 9 (SELinux Permissive)
+
+on:
+  push:
+    branches:
+      - 'a17-*'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-a50-a17:
+    name: Galaxy A50 - Android 17 / One UI 9 / Permissive
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+
+    steps:
+      - name: Checkout fork
+        uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            bc bison build-essential bzip2 flex git jq \
+            lib32stdc++6 libc6-dev-i386 libelf-dev libncurses-dev \
+            libssl-dev python3 unzip zip
+
+      - name: Cache Neutron toolchain
+        uses: actions/cache@v4
+        with:
+          path: toolchain
+          key: sovr-a50-neutron-clang-android17-v1
+
+      - name: Build Android 17 One UI kernel (SELinux Permissive)
+        shell: bash
+        run: |
+          set -euo pipefail
+          ./build.sh --automated --device a50 --variant oneui --android 17 --permissive
+
+      - name: Verify kernel configuration and outputs
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -s arch/arm64/boot/Image
+          test -s tools/make/boot.img
+          test -s .config
+          grep -q '^CONFIG_SECURITY_SELINUX=y$' .config
+          grep -q '^CONFIG_ALWAYS_PERMIT=y$' .config
+          grep -q '^# CONFIG_ALWAYS_ENFORCE is not set$' .config
+          grep -q '^CONFIG_MINT_PLATFORM_VERSION=17$' .config
+          grep -q '^# CONFIG_RT_GROUP_SCHED is not set$' .config
+          grep -q '^CONFIG_MALI_BIFROST_R38P1=y$' .config
+          echo "Android 17 One UI 9 permissive kernel image and configuration verified."
+
+      - name: Upload boot image, flashable ZIP and configuration
+        uses: actions/upload-artifact@v4
+        with:
+          name: SOVR-A50-Android17-OneUI9-Permissive
+          if-no-files-found: error
+          path: |
+            tools/make/boot.img
+            MintBeta-*.zip
+            .config
