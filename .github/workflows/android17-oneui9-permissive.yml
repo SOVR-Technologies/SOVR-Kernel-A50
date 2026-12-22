@@ -42,9 +42,7 @@ jobs:
           mkdir -p "$HOME/toolchains/neutron-clang"
           cd "$HOME/toolchains/neutron-clang"
           if [[ ! -x bin/clang ]]; then
-            curl -fL --retry 3 --retry-delay 2 \\
-              https://raw.githubusercontent.com/Neutron-Toolchains/antman/main/antman \\
-              -o antman
+            curl -fL --retry 3 --retry-delay 2 -o antman "https://raw.githubusercontent.com/Neutron-Toolchains/antman/main/antman"
             chmod +x antman
             ./antman -S=latest --noconfirm
           fi
