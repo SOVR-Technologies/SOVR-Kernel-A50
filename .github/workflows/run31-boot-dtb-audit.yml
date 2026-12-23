@@ -1,10 +1,11 @@
-name: Run 31 - A50 boot and DTB reference audit
+name: Run 32 - A50 corrected boot DTB and hardware compatibility audit
 
 on:
   push:
     branches:
       - audit/run31-boot-dtb-reference
     paths:
+      - '.github/workflows/run32-corrected-dtb-audit.yml'
       - '.github/workflows/run31-boot-dtb-audit.yml'
       - 'a50.zip'
   workflow_dispatch:
@@ -13,108 +14,134 @@ permissions:
   contents: read
 
 jobs:
-  inspect-reference-images:
-    name: Read-only boot.img and dtb.img inspection
+  run32-readonly-audit:
+    name: Corrected DTB, camera, UFS, memory and config audit
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 25
     steps:
-      - name: Checkout audit branch
+      - name: Checkout audit branch only
         uses: actions/checkout@v4
         with:
           ref: audit/run31-boot-dtb-reference
 
-      - name: Install inspection tools
+      - name: Install read-only inspection dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y device-tree-compiler file unzip python3
+          sudo apt-get install -y device-tree-compiler file unzip python3 make bc bison flex libssl-dev
 
-      - name: Verify archive and extract reference images
+      - name: Extract and validate boot and wrapped DTB reference
         shell: bash
         run: |
           set -euo pipefail
           test -s a50.zip
           unzip -t a50.zip
-          mkdir -p audit-output
+          mkdir -p run32-output
           python3 - <<'PY'
-          import zipfile, pathlib, hashlib, sys
+          import zipfile, pathlib, hashlib, struct
           zpath = pathlib.Path("a50.zip")
-          out = pathlib.Path("audit-output")
+          out = pathlib.Path("run32-output")
           with zipfile.ZipFile(zpath) as z:
               names = z.namelist()
-              selected = {}
               for target in ("boot.img", "dtb.img"):
                   matches = [n for n in names if pathlib.PurePosixPath(n).name.lower() == target]
                   if len(matches) != 1:
-                      raise SystemExit(f"Expected exactly one {target}; found {len(matches)}: {matches}")
-                  info = z.getinfo(matches[0])
-                  if info.file_size <= 0:
+                      raise SystemExit(f"Expected exactly one {target}; found {matches}")
+                  data = z.read(matches[0])
+                  if not data:
                       raise SystemExit(f"{target} is empty")
-                  dest = out / target
-                  dest.write_bytes(z.read(matches[0]))
-                  selected[target] = (matches[0], info.file_size, hashlib.sha256(dest.read_bytes()).hexdigest())
-              with (out / "archive-manifest.txt").open("w") as f:
-                  f.write(f"archive={zpath.name}\narchive_size={zpath.stat().st_size}\n")
-                  f.write(f"archive_sha256={hashlib.sha256(zpath.read_bytes()).hexdigest()}\n")
-                  for name, (member, size, digest) in selected.items():
-                      f.write(f"{name}_member={member}\n{name}_size={size}\n{name}_sha256={digest}\n")
-          print((out / "archive-manifest.txt").read_text())
+                  (out / target).write_bytes(data)
+                  with (out / "input-manifest.txt").open("a") as f:
+                      f.write(f"{target}_member={matches[0]}\n")
+                      f.write(f"{target}_size={len(data)}\n")
+                      f.write(f"{target}_sha256={hashlib.sha256(data).hexdigest()}\n")
+          raw = (out / "dtb.img").read_bytes()
+          magic = b"\xd0\x0d\xfe\xed"
+          offset = raw.find(magic)
+          if offset < 0:
+              raise SystemExit("No FDT magic found in dtb.img")
+          if offset != 64:
+              raise SystemExit(f"Expected Samsung wrapper length 64; found FDT at offset {offset}")
+          if len(raw) < offset + 8:
+              raise SystemExit("Truncated FDT header")
+          total = struct.unpack(">I", raw[offset+4:offset+8])[0]
+          if total < 40 or offset + total > len(raw):
+              raise SystemExit(f"Invalid FDT totalsize={total}; image_size={len(raw)}")
+          fdt = raw[offset:offset+total]
+          (out / "reference.dtb").write_bytes(fdt)
+          with (out / "input-manifest.txt").open("a") as f:
+              f.write(f"dtb_wrapper_bytes={offset}\n")
+              f.write(f"fdt_totalsize={total}\n")
+              f.write(f"dtb_trailing_bytes={len(raw)-offset-total}\n")
           PY
+          file run32-output/boot.img run32-output/dtb.img run32-output/reference.dtb
+          dtc -I dtb -O dts -o run32-output/reference.dts run32-output/reference.dtb 2>run32-output/reference-dtc-warnings.txt
 
-      - name: Inspect Android boot header and DTB identity
+      - name: Generate config only and verify hardware options
+        shell: bash
+        run: |
+          set -euo pipefail
+          make ARCH=arm64 exynos9610-a50_default_defconfig
+          cp .config run32-output/generated.config
+          {
+            echo "=== GENERATED CONFIG CHECK ==="
+            grep -E '^(CONFIG_SOC_EXYNOS9610|CONFIG_OF_RESERVED_MEM|CONFIG_SCSI_UFSHCD|CONFIG_SCSI_UFSHCD_PLATFORM|CONFIG_SCSI_UFS_EXYNOS|CONFIG_SCSI_UFS_EXYNOS_SMU|CONFIG_VIDEO_EXYNOS_FIMC_IS2|CONFIG_EXYNOS_FIMC_IS|CONFIG_EXYNOS_DEVICE_MIPI_CSIS_VER4)=' .config || true
+            echo
+            echo "=== REQUIRED CONFIG ASSERTIONS ==="
+            for key in CONFIG_SOC_EXYNOS9610 CONFIG_OF_RESERVED_MEM CONFIG_SCSI_UFSHCD CONFIG_SCSI_UFSHCD_PLATFORM CONFIG_SCSI_UFS_EXYNOS CONFIG_VIDEO_EXYNOS_FIMC_IS2 CONFIG_EXYNOS_FIMC_IS CONFIG_EXYNOS_DEVICE_MIPI_CSIS_VER4; do
+              grep -q "^$key=y$" .config || { echo "MISSING_OR_DISABLED: $key"; exit 1; }
+              echo "PASS: $key=y"
+            done
+          } | tee run32-output/config-report.txt
+
+      - name: Audit source DTB registration, camera modules, UFS and memory
         shell: bash
         run: |
           set -euo pipefail
           {
-            echo "RUN 31 - READ-ONLY A50 BOOT/DTB REFERENCE AUDIT"
+            echo "RUN 32 - READ-ONLY A50 HARDWARE COMPATIBILITY AUDIT"
             echo "Repository: ${GITHUB_REPOSITORY}"
             echo "Branch: ${GITHUB_REF_NAME}"
             echo "Commit: ${GITHUB_SHA}"
             echo
-            cat audit-output/archive-manifest.txt
+            echo "=== INPUT MANIFEST ==="
+            cat run32-output/input-manifest.txt
             echo
-            echo "=== FILE IDENTIFICATION ==="
-            file audit-output/boot.img audit-output/dtb.img
+            echo "=== REFERENCE DTB ROOT AND HARDWARE MARKERS ==="
+            grep -nEi 'model =|compatible =|memory@|reserved-memory|ufs|ufshc|camera|sensor-module|imx576|5e9|4ha|3h1|fimc|mipi' run32-output/reference.dts | head -400 || true
             echo
-            echo "=== BOOT IMAGE HEADER ==="
-            python3 - <<'PY'
-          import struct
-          p="audit-output/boot.img"
-          b=open(p,"rb").read(4096)
-          print("size_bytes:", __import__("os").path.getsize(p))
-          print("magic:", repr(b[:8]))
-          if b[:8] == b"ANDROID!":
-              print("header_version_v0_fields:")
-              for name, off in [("kernel_size",8),("kernel_addr",12),("ramdisk_size",16),("ramdisk_addr",20),("second_size",24),("tags_addr",28),("page_size",36),("header_version",40),("os_version",44)]:
-                  if len(b) >= off+4:
-                      print(f"{name}: {struct.unpack_from('<I',b,off)[0]}")
-          elif b[:4] == b"VNDR":
-              print("Vendor boot image magic detected")
-          else:
-              print("Unrecognized Android boot magic; preserve as reference and inspect format manually")
-          PY
+            echo "=== EXYNOS9610 DTB/DTBO MAKEFILE REGISTRATION ==="
+            grep -nE 'SOC_EXYNOS9610|exynos9610\.dtb|universal9610\.dtbo' arch/arm64/boot/dts/exynos/Makefile
             echo
-            echo "=== DTB STRINGS / PLATFORM MARKERS ==="
-            strings -a audit-output/dtb.img | grep -Ei 'samsung|exynos|9610|a50|a505|universal9610|model|compatible' | head -200 || true
-          } | tee audit-output/boot-dtb-report.txt
+            echo "=== A50 CAMERA SENSOR MODULE DEFINITIONS ==="
+            grep -nE 'sensor-module-|sensor_i2c_ch|rear_sensor_id|front_sensor_id|rear_second_sensor_id|rear_third_sensor_id|SENSOR_NAME_' arch/arm64/boot/dts/exynos/exynos9610-universal9610-triple-camera.dtsi
+            echo
+            echo "=== FIMC-IS AND MIPI CSI SOURCE CONFIGURATION ==="
+            grep -E '^(CONFIG_VIDEO_EXYNOS_FIMC_IS2|CONFIG_EXYNOS_FIMC_IS|CONFIG_EXYNOS_DEVICE_MIPI_CSIS_VER[234])=' run32-output/generated.config
+            grep -nE 'obj-\$\(CONFIG_VIDEO_EXYNOS_FIMC_IS2\)|obj-\$\(CONFIG_EXYNOS_DEVICE_MIPI_CSIS_VER4\)' drivers/media/platform/exynos/fimc-is2/Makefile
+            echo
+            echo "=== UFS DEVICE TREE CONTROLLER ==="
+            sed -n '2707,2805p' arch/arm64/boot/dts/exynos/exynos9610.dts
+            echo
+            echo "=== UFS DRIVER AND CALIBRATION REGISTRATION ==="
+            grep -nE 'SCSI_UFS_EXYNOS|SOC_EXYNOS9610|ufs-cal-9610|ufs-exynos\.o' drivers/scsi/ufs/Kconfig drivers/scsi/ufs/Makefile
+            echo
+            echo "=== UFS CONFIGURATION ==="
+            grep -E '^(CONFIG_SCSI_UFSHCD|CONFIG_SCSI_UFSHCD_PLATFORM|CONFIG_SCSI_UFS_EXYNOS|CONFIG_SCSI_UFS_EXYNOS_SMU)=' run32-output/generated.config
+            echo
+            echo "=== RESERVED MEMORY SOURCE REGIONS ==="
+            grep -nE 'reserved-memory|reg =|size =|compatible =|ion,heapname' arch/arm64/boot/dts/exynos/exynos9610-rmem.dtsi | head -240
+            echo
+            echo "=== DEFCONFIG IDENTITY ==="
+            sha256sum arch/arm64/configs/exynos9610-a50_core_defconfig arch/arm64/configs/exynos9610-a50_default_defconfig
+            echo
+            echo "=== DTC WARNINGS ==="
+            cat run32-output/reference-dtc-warnings.txt
+          } | tee run32-output/run32-report.txt
 
-          if dtc -I dtb -O dts -o audit-output/dtb.dts audit-output/dtb.img 2>audit-output/dtc-warnings.txt; then
-            {
-              echo
-              echo "=== DECOMPILED DEVICE TREE KEY NODES ==="
-              grep -nEi 'model =|compatible =|chosen|memory@|ufs|ufshc|mif|cpufreq|camera|sensor|exynos9610|samsung,a50' audit-output/dtb.dts | head -300 || true
-              echo
-              echo "=== DTC WARNINGS ==="
-              cat audit-output/dtc-warnings.txt
-            } | tee -a audit-output/boot-dtb-report.txt
-          else
-            echo "DTB decompilation failed; raw DTB retained for further inspection." | tee -a audit-output/boot-dtb-report.txt
-            cat audit-output/dtc-warnings.txt >> audit-output/boot-dtb-report.txt
-          fi
-
-      - name: Upload audit evidence
+      - name: Upload read-only Run 32 evidence
         uses: actions/upload-artifact@v4
         with:
-          name: run31-a50-boot-dtb-readonly-audit
-          path: audit-output/
+          name: run32-a50-corrected-dtb-hardware-audit
+          path: run32-output/
           if-no-files-found: error
           retention-days: 30
