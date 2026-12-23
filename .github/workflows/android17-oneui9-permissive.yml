@@ -74,13 +74,13 @@ jobs:
 
           shopt -s nullglob
           packages=(SOVR-Kernel-*.zip)
-          if (( \${#packages[@]} != 1 )); then
-            echo "Expected exactly one SOVR flashable ZIP; found \${#packages[@]}."
-            printf '%s\n' "\${packages[@]}"
+          if (( ${#packages[@]} != 1 )); then
+            echo "Expected exactly one SOVR flashable ZIP; found ${#packages[@]}."
+            printf '%s\n' "${packages[@]}"
             exit 1
           fi
 
-          package="\${packages[0]}"
+          package="${packages[0]}"
           test -s "$package"
           unzip -Z1 "$package" > "$RUNNER_TEMP/sovr-package.contents"
           grep -Fxq 'Image' "$RUNNER_TEMP/sovr-package.contents"
