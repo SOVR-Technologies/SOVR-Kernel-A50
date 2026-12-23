@@ -474,9 +474,14 @@ build_package() {
 		fi
 	fi
 
-	# Move kernel image and DTB into isolated staging directory
+	# Stage the kernel image. Android 17 One UI 9 ports may carry a ROM-specific
+	# DTB partition; do not replace it with the generic SOVR build DTB.
 	mv "${ORIGIN_DIR}/arch/arm64/boot/Image" "${PKG_STAGE}/Image" -f
-	mv "${ORIGIN_DIR}/arch/arm64/boot/dtb_exynos.img" "${PKG_STAGE}/dtb.img" -f
+	if [[ ${BUILD_ANDROID_PLATFORM} -eq 17 ]]; then
+		script_echo "I: Android 17 port target: preserving the ROM-provided DTB partition."
+	else
+		mv "${ORIGIN_DIR}/arch/arm64/boot/dtb_exynos.img" "${PKG_STAGE}/dtb.img" -f
+	fi
 
 	# Make the manifest
 	local PROP_FILE="${PKG_STAGE}/mint.prop"
