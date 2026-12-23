@@ -160,7 +160,13 @@ fi;
 
 flash_boot;
 
-# Flash dtb
-ui_print "  - Installing Exynos device tree blob (DTB)...";
-flash_generic dtb;
+# Only flash a DTB when the package explicitly contains one.
+# Android 17 One UI 9 port packages omit dtb.img to preserve the ROM's
+# validated device tree and avoid replacing port-specific DTB data.
+if [ -f "$home/dtb.img" ] || [ -f "$home/dtb" ]; then
+  ui_print "  - Installing Exynos device tree blob (DTB)...";
+  flash_generic dtb;
+else
+  ui_print "  - Preserving existing ROM DTB partition (no DTB supplied)...";
+fi;
 ## end boot install
