@@ -92,7 +92,7 @@ if [ ! -z "$oneui" ] || [ ! -z "$fresh" ]; then
 		replace_string ${VENDOR_INIT_RC} 'swapon_all /vendor/etc/fstab.dummy' 'swapon_all /vendor/etc/fstab.zram' 'swapon_all /vendor/etc/fstab.sqzr' global
 		append_file ${VENDOR_INIT_RC} 'swapon_all /vendor/etc/fstab.sqzr' init.ramplus.rc
 		append_file ${VENDOR_INIT_RC} 'start pageboostd' init.pageboost.rc
-	elif [ "${sdk_ver}" == "34" ] || [ "${sdk_ver}" == "35" ] || [ "${sdk_ver}" == "36" ]; then
+	elif [ "${sdk_ver}" == "34" ] || [ "${sdk_ver}" == "35" ] || [ "${sdk_ver}" == "36" ] || [ "${sdk_ver}" == "37" ]; then
 		ui_print "  - One UI 6+ / Fresh 6 detected (Android 14+)!"
 		ui_print "    - Using pure SOVR kernel defaults (EROFS system)" 
 	else
