@@ -57,7 +57,7 @@ jobs:
           report.append(f"file_size={len(boot)}")
           report.append(f"sha256={hashlib.sha256(boot).hexdigest()}")
           report.append(f"magic_at_zero={boot[:8]!r}")
-          if boot[:8] == b"ANDROID":
+          if boot[:8] == b"ANDROID!":
               report.append("android_boot_magic=present")
               if len(boot) >= 44:
                   kernel_size, = struct.unpack_from("<I", boot, 8)
@@ -127,13 +127,13 @@ jobs:
           shopt -s nullglob
           embedded=(run33-output/embedded/*.dtb)
           : > run33-output/embedded-comparison.txt
-          if [ "\${#embedded[@]}" -eq 0 ]; then
+          if [ "${#embedded[@]}" -eq 0 ]; then
             echo "RESULT=NO_VALIDATED_FDT_FOUND_IN_BOOT_IMAGE" | tee -a run33-output/embedded-comparison.txt
             echo "This does not prove the boot partition has no device tree; the format may use a vendor-specific layout or a separate DTB partition." | tee -a run33-output/embedded-comparison.txt
           else
-            for f in "\${embedded[@]}"; do
+            for f in "${embedded[@]}"; do
               base=$(basename "$f" .dtb)
-              dtc -I dtb -O dts -o "run33-output/embedded/\${base}.dts" "$f" 2>"run33-output/embedded/\${base}-dtc-warnings.txt"
+              dtc -I dtb -O dts -o "run33-output/embedded/${base}.dts" "$f" 2>"run33-output/embedded/${base}-dtc-warnings.txt"
               echo "=== $base ===" | tee -a run33-output/embedded-comparison.txt
               sha256sum "$f" run33-output/standalone-reference.dtb | tee -a run33-output/embedded-comparison.txt
               if cmp -s "$f" run33-output/standalone-reference.dtb; then
@@ -151,9 +151,9 @@ jobs:
           set -euo pipefail
           {
             echo "RUN 33 - READ-ONLY A50 BOOT/DTB/DTBO CONSISTENCY AUDIT"
-            echo "Repository: \${GITHUB_REPOSITORY}"
-            echo "Branch: \${GITHUB_REF_NAME}"
-            echo "Commit: \${GITHUB_SHA}"
+            echo "Repository: ${GITHUB_REPOSITORY}"
+            echo "Branch: ${GITHUB_REF_NAME}"
+            echo "Commit: ${GITHUB_SHA}"
             echo
             echo "=== INPUT MANIFEST ==="
             cat run33-output/input-manifest.txt
