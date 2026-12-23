@@ -1,0 +1,195 @@
+name: Run 37 - Camera DTBO and sensor registration cross-validation
+
+on:
+  push:
+    branches:
+      - audit/run31-boot-dtb-reference
+    paths:
+      - '.github/workflows/run37-camera-dtbo-sensor-crosscheck.yml'
+      - 'a50.zip'
+      - 'arch/arm64/boot/dts/**'
+      - 'drivers/media/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  camera-dtbo-crosscheck:
+    name: Read-only DTBO, sensor, I2C and A50 power cross-validation
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - name: Checkout existing audit branch
+        uses: actions/checkout@v4
+        with:
+          ref: audit/run31-boot-dtb-reference
+
+      - name: Install inspection tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y device-tree-compiler python3 unzip file
+
+      - name: Inventory supplied boot, DTB and possible DTBO images
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p run37-output/input run37-output/decoded
+          python3 - <<'PY'
+          import zipfile, pathlib, hashlib
+          out=pathlib.Path("run37-output/input")
+          if not pathlib.Path("a50.zip").is_file():
+              raise SystemExit("a50.zip is missing; refusing to substitute another device image")
+          with zipfile.ZipFile("a50.zip") as z:
+              bad=z.testzip()
+              if bad: raise SystemExit(f"ZIP integrity failure: {bad}")
+              entries=[]
+              for n in z.namelist():
+                  p=pathlib.PurePosixPath(n)
+                  base=p.name.lower()
+                  if base in ("boot.img","dtb.img","dtbo.img","vendor_boot.img") or base.endswith(".dtbo"):
+                      data=z.read(n)
+                      safe=base if base not in ("boot.img","dtb.img","dtbo.img","vendor_boot.img") else base
+                      dest=out/safe
+                      if dest.exists():
+                          dest=out/(p.parent.name+"_"+safe)
+                      dest.write_bytes(data)
+                      entries.append((n,dest,len(data),hashlib.sha256(data).hexdigest()))
+              with (pathlib.Path("run37-output/input-manifest.txt")).open("w") as f:
+                  f.write(f"archive_sha256={hashlib.sha256(pathlib.Path('a50.zip').read_bytes()).hexdigest()}\n")
+                  for n,d,size,h in entries: f.write(f"member={n}\nextracted={d}\nbytes={size}\nsha256={h}\n")
+              print(f"Extracted {len(entries)} candidate image/overlay members")
+          PY
+          find run37-output/input -maxdepth 2 -type f -print -exec file {} \; > run37-output/image-file-identification.txt
+          cat run37-output/input-manifest.txt
+          cat run37-output/image-file-identification.txt
+
+      - name: Decode base DTB and any directly supplied DTBO blobs
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          import struct
+          src=Path("run37-output/input"); out=Path("run37-output/decoded")
+          fdt=b"\xd0\x0d\xfe\xed"
+          found=0
+          for p in sorted(src.iterdir()):
+              if not p.is_file(): continue
+              raw=p.read_bytes()
+              pos=raw.find(fdt)
+              if pos>=0 and pos+40<=len(raw):
+                  total=struct.unpack(">I",raw[pos+4:pos+8])[0]
+                  if 40<=total<=len(raw)-pos:
+                      dest=out/(p.name+".dtb")
+                      dest.write_bytes(raw[pos:pos+total])
+                      found+=1
+                      print(f"FDT {p} offset={pos} totalsize={total} -> {dest}")
+              if p.suffix.lower()==".dtbo" and raw.startswith(fdt):
+                  dest=out/(p.name+".dtbo")
+                  dest.write_bytes(raw)
+                  found+=1
+          print(f"Decoded FDT objects: {found}")
+          PY
+          for f in run37-output/decoded/*; do
+            [ -f "$f" ] || continue
+            dtc -I dtb -O dts -o "$f.dts" "$f" 2> "$f.dtc-warnings.txt" || true
+          done
+          {
+            echo "=== IMAGE CANDIDATES ==="
+            cat run37-output/image-file-identification.txt
+            echo "=== OVERLAY DECODE INVENTORY ==="
+            find run37-output/decoded -maxdepth 1 -type f -printf '%f %s bytes\n' | sort
+          } > run37-output/dtbo-image-status.txt
+
+      - name: Cross-check A50 sensor, overlay, I2C, power and mode source
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          import re, hashlib
+          out=Path("run37-output")
+          roots=[Path("arch/arm64/boot/dts/exynos"),Path("arch/arm64/boot/dts/samsung"),Path("drivers/media/platform/exynos/fimc-is2"),Path("drivers/media")]
+          exts={".dts",".dtsi",".cfg",".c",".h",".mk",".txt",".config"}
+          patterns={
+            "sensor_ids":r"IMX576|S5K3H1|S5K5E9|S5K4HA",
+            "i2c_and_sensor_channels":r"sensor_i2c_ch|i2c_channel|i2c@[0-9a-f]+|i2c-[0-9]+|I2C",
+            "sensor_registration":r"sensor-module|sensor[_-]id|rear_sensor_id|front_sensor_id|of_match_table|i2c_device_id|MODULE_DEVICE_TABLE",
+            "power_gpio_regulator":r"aas_v50s|mms_v30s|gpio|reset|pwdn|avdd|dvdd|iovdd|regulator|power[_-]?on|power[_-]?off",
+            "csi_phy_topology":r"mipi|csi|fimc|dphy|phy@[0-9a-f]+|virtual[_-]?channel",
+            "imx576_modes_setfiles":r"IMX576|setfile|set[A-Za-z0-9_]*file|resolution|width|height|framerate|fps|mode",
+            "overlay_build_registration":r"dtbo|overlay|universal9610|exynos9610"
+          }
+          report=["RUN 37 - READ-ONLY CAMERA DTBO AND SENSOR CROSS-VALIDATION",
+                  "No source modifications, compilation, flashing or device probing performed.",
+                  "A source declaration is not proof of runtime registration or physical sensor identity.",""]
+          for section,pat in patterns.items():
+              report += [f"=== {section.upper()} ==="]
+              rx=re.compile(pat,re.I)
+              count=0
+              for root in roots:
+                  if not root.exists(): continue
+                  for p in sorted(root.rglob("*")):
+                      if not p.is_file() or p.suffix.lower() not in exts: continue
+                      try: lines=p.read_text(errors="ignore").splitlines()
+                      except OSError: continue
+                      hits=[(i,l) for i,l in enumerate(lines,1) if rx.search(l)]
+                      if hits:
+                          report.append(f"-- {p} --")
+                          for i,l in hits[:300]:
+                              report.append(f"{i}:{l[:300]}")
+                              count+=1
+              report.append(f"section_match_lines={count}")
+              report.append("")
+          report += ["=== A50-SPECIFIC CAMERA DTS FILES ==="]
+          for p in [Path("arch/arm64/boot/dts/samsung/exynos9610-a50_camera.dtsi"),
+                    Path("arch/arm64/boot/dts/exynos/exynos9610-camera.dtsi"),
+                    Path("arch/arm64/boot/dts/exynos/exynos9610-universal9610-triple-camera.dtsi"),
+                    Path("arch/arm64/boot/dts/exynos/exynos9610_dtboimg.cfg"),
+                    Path("arch/arm64/boot/dts/samsung/dtbo_exynos.cfg")]:
+              if p.is_file():
+                  data=p.read_bytes()
+                  report.append(f"FILE {p} bytes={len(data)} sha256={hashlib.sha256(data).hexdigest()}")
+                  report.extend(f"{i}:{line[:300]}" for i,line in enumerate(data.decode(errors="replace").splitlines(),1))
+              else: report.append(f"NOT_PRESENT {p}")
+          report += ["","=== DECODED IMAGE DTB/DTBO SENSOR AND NODE SUMMARY ==="]
+          for p in sorted(Path("run37-output/decoded").glob("*.dts")):
+              data=p.read_text(errors="replace")
+              report.append(f"-- {p} --")
+              for i,line in enumerate(data.splitlines(),1):
+                  if re.search(r"IMX576|S5K3H1|S5K5E9|S5K4HA|sensor|camera|i2c|mipi|csi|gpio|regulator|supply|clock|phy",line,re.I):
+                      report.append(f"{i}:{line[:300]}")
+          report += ["","=== REQUIRED EVIDENCE / LIMITATIONS ===",
+                     "Compare sensor identity, bus/channel, address, reset/power GPIO, supply, CSI receiver and PHY only where explicit source evidence exists.",
+                     "Do not assume A50s/M30s/A80/Voguelte mappings apply to A50.",
+                     "Do not infer GPIO polarity, voltage, sensor address or CSI lane assignment from similarly named signals.",
+                     "If no compiled DTBO image is present in repository inputs, report overlay source/config only; do not claim the runtime overlay was verified.",
+                     "Static cross-reference cannot prove live probe success, camera HAL selection, sensor silicon identity or mode stability."]
+          (out/"run37-camera-dtbo-sensor-crosscheck.txt").write_text("\n".join(report)+"\n")
+          PY
+
+      - name: Collect bounded registration and camera configuration evidence
+        shell: bash
+        run: |
+          set -euo pipefail
+          {
+            echo "=== DTBO / OVERLAY BUILD CONFIG ==="
+            grep -RniE 'dtbo|overlay|exynos9610-universal9610' arch/arm64/boot/dts/exynos arch/arm64/boot/dts/samsung scripts 2>/dev/null | head -2500 || true
+            echo "=== FOUR SENSOR IDS AND DRIVER BUILD REFERENCES ==="
+            grep -RniE 'IMX576|S5K3H1|S5K5E9|S5K4HA' drivers/media arch/arm64/boot/dts 2>/dev/null | head -3000 || true
+            echo "=== A50 SENSOR BUS AND POWER DEFINITIONS ==="
+            grep -RniE 'sensor_i2c_ch|aas_v50s|mms_v30s|reset-gpios|pwdn|avdd|dvdd|iovdd|sensor-module' arch/arm64/boot/dts/samsung/exynos9610-a50_camera.dtsi arch/arm64/boot/dts/exynos drivers/media 2>/dev/null | head -3000 || true
+            echo "=== IMX576 SETFILE AND RESOLUTION MODE INVENTORY ==="
+            find drivers/media firmware -type f 2>/dev/null | grep -Ei 'imx576|setfile|sensor.*(mode|setting)' | sort | head -1500 || true
+          } > run37-output/camera-registration-grep.txt
+          cat run37-output/dtbo-image-status.txt
+          cat run37-output/run37-camera-dtbo-sensor-crosscheck.txt
+
+      - name: Upload Run 37 read-only evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: run37-a50-camera-dtbo-sensor-crosscheck
+          path: run37-output/
+          if-no-files-found: error
+          retention-days: 30
