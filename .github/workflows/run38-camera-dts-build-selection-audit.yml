@@ -1,0 +1,214 @@
+name: Run 38 - Camera DTS build selection and hardware mapping audit
+
+on:
+  push:
+    branches:
+      - audit/run31-boot-dtb-reference
+    paths:
+      - '.github/workflows/run38-camera-dts-build-selection-audit.yml'
+      - 'arch/arm64/boot/dts/**'
+      - 'drivers/media/**'
+      - 'drivers/clk/**'
+      - 'drivers/regulator/**'
+      - 'drivers/pinctrl/**'
+      - 'firmware/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  camera-dts-selection-audit:
+    name: Read-only DTS selection, sensor driver and hardware mapping trace
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - name: Checkout existing audit branch
+        uses: actions/checkout@v4
+        with:
+          ref: audit/run31-boot-dtb-reference
+
+      - name: Install static inspection tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y python3 device-tree-compiler
+
+      - name: Trace camera DTS selection and source mappings without building
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p run38-output
+          python3 - <<'PY'
+          from pathlib import Path
+          import re, hashlib, json
+
+          OUT=Path("run38-output")
+          roots=[Path("arch/arm64/boot/dts"),Path("drivers/media"),Path("drivers/clk"),
+                 Path("drivers/regulator"),Path("drivers/pinctrl"),Path("firmware")]
+          exts={".dts",".dtsi",".cfg",".mk",".c",".h",".config",".yaml",".yml",".txt"}
+          report=[
+            "RUN 38 - CAMERA DTS BUILD SELECTION AND HARDWARE MAPPING AUDIT",
+            "Mode: read-only static source inspection. No kernel build, DTB/DTBO compilation, flashing, device probing or source modification.",
+            "A Makefile target or DTS include is source-level selection evidence only; it does not prove the image installed on the handset.",
+            ""
+          ]
+
+          def read(p):
+              try: return p.read_text(errors="replace")
+              except Exception: return ""
+
+          def add_file(p, label=None):
+              if not p.is_file():
+                  report.append(f"MISSING {p}")
+                  return ""
+              data=p.read_bytes()
+              s=data.decode(errors="replace")
+              report.append(f"FILE {label or p} bytes={len(data)} sha256={hashlib.sha256(data).hexdigest()}")
+              return s
+
+          def include_closure(start):
+              seen=set(); queue=[start]; edges=[]
+              while queue:
+                  p=queue.pop(0)
+                  if p in seen or not p.is_file(): continue
+                  seen.add(p)
+                  s=read(p)
+                  for inc in re.findall(r'^\s*#include\s+"([^"]+)"',s,re.M):
+                      candidates=[p.parent/inc,Path("arch/arm64/boot/dts")/inc,
+                                  Path("arch/arm64/boot/dts/exynos")/inc,
+                                  Path("arch/arm64/boot/dts/samsung")/inc]
+                      target=next((x for x in candidates if x.is_file()),None)
+                      edges.append((str(p),inc,str(target) if target else "UNRESOLVED"))
+                      if target and target not in seen: queue.append(target)
+              return seen,edges
+
+          # Kernel DTB/DTBO build selection
+          report += ["=== DT BUILD MAKEFILES AND CONFIGURATION ==="]
+          for p in [Path("arch/arm64/boot/dts/Makefile"),
+                    Path("arch/arm64/boot/dts/exynos/Makefile"),
+                    Path("arch/arm64/boot/dts/samsung/Makefile"),
+                    Path("arch/arm64/boot/dts/exynos/exynos9610_dtboimg.cfg"),
+                    Path("arch/arm64/boot/dts/samsung/dtbo_exynos.cfg"),
+                    Path(".github/workflows/galaxy-a50.yml"),
+                    Path(".github/workflows/android17-oneui9-permissive.yml")]:
+              s=add_file(p)
+              if s:
+                  for n,line in enumerate(s.splitlines(),1):
+                      if re.search(r'(^|\s)(dtb|dtbo|DTS|DTB|DEFCONFIG|defconfig|exynos9610|a50|make\s+.*dtbs|Image|ARCH=|CROSS_COMPILE)',line,re.I):
+                          report.append(f"  {n}:{line[:260]}")
+
+          report += ["", "=== KERNEL DTS ROOT CANDIDATES ==="]
+          starts=[
+            Path("arch/arm64/boot/dts/exynos/exynos9610.dts"),
+            Path("arch/arm64/boot/dts/exynos/exynos9610-universal9610.dts"),
+            Path("arch/arm64/boot/dts/exynos/exynos9610-erd9610.dts"),
+            Path("arch/arm64/boot/dts/exynos/aosp/exynos9610.dts"),
+            Path("arch/arm64/boot/dts/exynos/aosp14/exynos9610.dts"),
+            Path("arch/arm64/boot/dts/exynos/oneui14/exynos9610.dts"),
+            Path("arch/arm64/boot/dts/samsung/exynos9610-a50_swa_open_00.dts"),
+            Path("arch/arm64/boot/dts/samsung/exynos9610-a50_swa_open_01.dts"),
+            Path("arch/arm64/boot/dts/samsung/exynos9610-a50_swa_open_02.dts"),
+            Path("arch/arm64/boot/dts/samsung/exynos9610-a50_swa_open_03.dts"),
+            Path("arch/arm64/boot/dts/samsung/exynos9610-a50_swa_open_04.dts"),
+            Path("arch/arm64/boot/dts/samsung/exynos9610-a50_swa_open_06.dts")
+          ]
+          for start in starts:
+              report += ["",f"-- ROOT {start} --"]
+              if not start.is_file():
+                  report.append("ROOT_NOT_PRESENT")
+                  continue
+              seen,edges=include_closure(start)
+              report.append("INCLUDE_CLOSURE:")
+              for p in sorted(seen): report.append("  "+str(p))
+              report.append("INCLUDE_EDGES:")
+              for src,inc,dst in edges: report.append(f"  {src} -> {inc} => {dst}")
+              relevant=[p for p in seen if re.search(r'camera|9610.*(common|gpio)|a50',p.name,re.I)]
+              for p in sorted(relevant):
+                  s=read(p)
+                  for n,line in enumerate(s.splitlines(),1):
+                      if re.search(r'IMX576|S5K2X5|S5K3H1|GC5035|S5K5E9|S5K4HA|sensor_i2c_ch|i2c@[0-9a-f]+|reset-gpios|pwdn|avdd|dvdd|iovdd|mclk|cam_mclk|gpio|regulator|csi|mipi|status\s*=|compatible\s*=',line,re.I):
+                          report.append(f"  {p}:{n}:{line[:260]}")
+
+          # Explicit A50-specific and universal camera source comparison
+          report += ["", "=== CAMERA DTS FAMILY COMPARISON ==="]
+          camera_files=[
+            Path("arch/arm64/boot/dts/samsung/exynos9610-a50_camera.dtsi"),
+            Path("arch/arm64/boot/dts/exynos/exynos9610-camera.dtsi"),
+            Path("arch/arm64/boot/dts/exynos/exynos9610-universal9610-triple-camera.dtsi"),
+            Path("arch/arm64/boot/dts/samsung/exynos9610-a50_common.dtsi"),
+            Path("arch/arm64/boot/dts/samsung/exynos9610-a50_swa_open_gpio_00.dtsi")
+          ]
+          for p in camera_files:
+              s=add_file(p)
+              if s:
+                  for n,line in enumerate(s.splitlines(),1):
+                      if re.search(r'IMX576|S5K2X5|S5K3H1|GC5035|S5K5E9|S5K4HA|sensor_i2c_ch|i2c|reset|pwdn|avdd|dvdd|iovdd|mclk|gpio|regulator|csi|mipi|status\s*=',line,re.I):
+                          report.append(f"  {n}:{line[:260]}")
+
+          # Sensor driver registration and build inclusion evidence
+          report += ["", "=== SENSOR DRIVER REGISTRATION / KCONFIG / MAKEFILE ==="]
+          sensor_rx=re.compile(r'IMX576|S5K2X5|S5K3H1|GC5035|S5K5E9|S5K4HA',re.I)
+          for root in [Path("drivers/media"),Path("firmware")]:
+              if not root.exists(): continue
+              for p in sorted(root.rglob("*")):
+                  if not p.is_file() or p.suffix.lower() not in exts: continue
+                  s=read(p)
+                  if sensor_rx.search(s):
+                      report.append(f"-- {p} --")
+                      for n,line in enumerate(s.splitlines(),1):
+                          if sensor_rx.search(line) or (p.name in ("Kconfig","Makefile") and re.search(r'config |obj-|CONFIG_',line)):
+                              report.append(f"{n}:{line[:260]}")
+
+          # Focused I2C, regulator, GPIO, clocks, CSI and mode cross-reference
+          report += ["", "=== HARDWARE RESOURCE AND MODE CROSS-REFERENCE ==="]
+          rx=re.compile(r'sensor_i2c_ch|i2c_channel|i2c@[0-9a-f]+|reset-gpios|pwdn|avdd|dvdd|iovdd|regulator|mclk|cam_mclk|gpio|csi|mipi|setfile|resolution|width|height|framerate|fps|mode',re.I)
+          count=0
+          for root in roots:
+              if not root.exists(): continue
+              for p in sorted(root.rglob("*")):
+                  if not p.is_file() or p.suffix.lower() not in exts: continue
+                  if not re.search(r'camera|sensor|imx576|s5k|gc5035|fimc|cis|exynos9610',str(p),re.I): continue
+                  s=read(p)
+                  hits=[(n,line) for n,line in enumerate(s.splitlines(),1) if rx.search(line)]
+                  if hits:
+                      report.append(f"-- {p} --")
+                      for n,line in hits[:180]:
+                          report.append(f"{n}:{line[:260]}")
+                          count+=1
+          report.append(f"resource_match_lines={count}")
+
+          report += ["", "=== INTERPRETATION RULES / LIMITATIONS ===",
+            "1. A50 build selection is confirmed only when the actual build workflow/defconfig and DTB/DTBO Makefile/config path consistently select the relevant targets.",
+            "2. DTS include closure shows compile-time source inclusion candidates; overlays may apply to a base DTB separately.",
+            "3. Driver text presence is not proof that the driver is enabled by Kconfig, linked, probed or matched at runtime.",
+            "4. Sensor I2C channel, slave address, reset GPIO, power-enable GPIO, regulator voltage/polarity, MCLK and CSI lanes must be compared only where explicit evidence exists.",
+            "5. Do not equate generic/universal9610, A50, A50s, A80 or Voguelte hardware mappings.",
+            "6. IMX576 setA/setB and mode tables are reported as source references only; no mode stability or camera HAL compatibility is inferred.",
+            "7. No source changes, compilation, DTB/DTBO generation, flashing or physical-device operations were performed."
+          ]
+          (OUT/"run38-camera-dts-build-selection-audit.txt").write_text("\n".join(report)+"\n")
+          print(f"Report lines: {len(report)}")
+          PY
+
+      - name: Record immutable audit input and output manifest
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          import hashlib
+          out=Path("run38-output")
+          with (out/"sha256-manifest.txt").open("w") as f:
+              for p in sorted(out.iterdir()):
+                  if p.is_file() and p.name!="sha256-manifest.txt":
+                      f.write(f"{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.name}\n")
+          PY
+          cat run38-output/sha256-manifest.txt
+
+      - name: Upload Run 38 read-only evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: run38-a50-camera-dts-build-selection-audit
+          path: run38-output/
+          if-no-files-found: error
+          retention-days: 30
