@@ -1,0 +1,120 @@
+name: Run 31 - A50 boot and DTB reference audit
+
+on:
+  push:
+    branches:
+      - audit/run31-boot-dtb-reference
+    paths:
+      - '.github/workflows/run31-boot-dtb-audit.yml'
+      - 'a50.zip'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  inspect-reference-images:
+    name: Read-only boot.img and dtb.img inspection
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Checkout audit branch
+        uses: actions/checkout@v4
+        with:
+          ref: audit/run31-boot-dtb-reference
+
+      - name: Install inspection tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y device-tree-compiler file unzip python3
+
+      - name: Verify archive and extract reference images
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -s a50.zip
+          unzip -t a50.zip
+          mkdir -p audit-output
+          python3 - <<'PY'
+          import zipfile, pathlib, hashlib, sys
+          zpath = pathlib.Path("a50.zip")
+          out = pathlib.Path("audit-output")
+          with zipfile.ZipFile(zpath) as z:
+              names = z.namelist()
+              selected = {}
+              for target in ("boot.img", "dtb.img"):
+                  matches = [n for n in names if pathlib.PurePosixPath(n).name.lower() == target]
+                  if len(matches) != 1:
+                      raise SystemExit(f"Expected exactly one {target}; found {len(matches)}: {matches}")
+                  info = z.getinfo(matches[0])
+                  if info.file_size <= 0:
+                      raise SystemExit(f"{target} is empty")
+                  dest = out / target
+                  dest.write_bytes(z.read(matches[0]))
+                  selected[target] = (matches[0], info.file_size, hashlib.sha256(dest.read_bytes()).hexdigest())
+              with (out / "archive-manifest.txt").open("w") as f:
+                  f.write(f"archive={zpath.name}\narchive_size={zpath.stat().st_size}\n")
+                  f.write(f"archive_sha256={hashlib.sha256(zpath.read_bytes()).hexdigest()}\n")
+                  for name, (member, size, digest) in selected.items():
+                      f.write(f"{name}_member={member}\n{name}_size={size}\n{name}_sha256={digest}\n")
+          print((out / "archive-manifest.txt").read_text())
+          PY
+
+      - name: Inspect Android boot header and DTB identity
+        shell: bash
+        run: |
+          set -euo pipefail
+          {
+            echo "RUN 31 - READ-ONLY A50 BOOT/DTB REFERENCE AUDIT"
+            echo "Repository: ${GITHUB_REPOSITORY}"
+            echo "Branch: ${GITHUB_REF_NAME}"
+            echo "Commit: ${GITHUB_SHA}"
+            echo
+            cat audit-output/archive-manifest.txt
+            echo
+            echo "=== FILE IDENTIFICATION ==="
+            file audit-output/boot.img audit-output/dtb.img
+            echo
+            echo "=== BOOT IMAGE HEADER ==="
+            python3 - <<'PY'
+          import struct
+          p="audit-output/boot.img"
+          b=open(p,"rb").read(4096)
+          print("size_bytes:", __import__("os").path.getsize(p))
+          print("magic:", repr(b[:8]))
+          if b[:8] == b"ANDROID!":
+              print("header_version_v0_fields:")
+              for name, off in [("kernel_size",8),("kernel_addr",12),("ramdisk_size",16),("ramdisk_addr",20),("second_size",24),("tags_addr",28),("page_size",36),("header_version",40),("os_version",44)]:
+                  if len(b) >= off+4:
+                      print(f"{name}: {struct.unpack_from('<I',b,off)[0]}")
+          elif b[:4] == b"VNDR":
+              print("Vendor boot image magic detected")
+          else:
+              print("Unrecognized Android boot magic; preserve as reference and inspect format manually")
+          PY
+            echo
+            echo "=== DTB STRINGS / PLATFORM MARKERS ==="
+            strings -a audit-output/dtb.img | grep -Ei 'samsung|exynos|9610|a50|a505|universal9610|model|compatible' | head -200 || true
+          } | tee audit-output/boot-dtb-report.txt
+
+          if dtc -I dtb -O dts -o audit-output/dtb.dts audit-output/dtb.img 2>audit-output/dtc-warnings.txt; then
+            {
+              echo
+              echo "=== DECOMPILED DEVICE TREE KEY NODES ==="
+              grep -nEi 'model =|compatible =|chosen|memory@|ufs|ufshc|mif|cpufreq|camera|sensor|exynos9610|samsung,a50' audit-output/dtb.dts | head -300 || true
+              echo
+              echo "=== DTC WARNINGS ==="
+              cat audit-output/dtc-warnings.txt
+            } | tee -a audit-output/boot-dtb-report.txt
+          else
+            echo "DTB decompilation failed; raw DTB retained for further inspection." | tee -a audit-output/boot-dtb-report.txt
+            cat audit-output/dtc-warnings.txt >> audit-output/boot-dtb-report.txt
+          fi
+
+      - name: Upload audit evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: run31-a50-boot-dtb-readonly-audit
+          path: audit-output/
+          if-no-files-found: error
+          retention-days: 30
