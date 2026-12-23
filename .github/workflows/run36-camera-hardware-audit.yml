@@ -1,0 +1,179 @@
+name: Run 36 - A50 camera hardware compatibility audit
+
+on:
+  push:
+    branches:
+      - audit/run31-boot-dtb-reference
+    paths:
+      - '.github/workflows/run36-camera-hardware-audit.yml'
+      - 'a50.zip'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  camera-readonly-audit:
+    name: Sensor, I2C, power, GPIO, CSI, DTBO and firmware cross-check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Checkout audit branch only
+        uses: actions/checkout@v4
+        with:
+          ref: audit/run31-boot-dtb-reference
+
+      - name: Install read-only inspection tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y device-tree-compiler python3 unzip
+
+      - name: Extract and decode original reference DTB
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -s a50.zip
+          unzip -t a50.zip
+          mkdir -p run36-output
+          python3 - <<'PY'
+          import zipfile, pathlib, hashlib
+          out=pathlib.Path("run36-output")
+          with zipfile.ZipFile("a50.zip") as z:
+              for target in ("boot.img","dtb.img"):
+                  hits=[n for n in z.namelist() if pathlib.PurePosixPath(n).name.lower()==target]
+                  if len(hits)!=1:
+                      raise SystemExit(f"Expected exactly one {target}; found {hits}")
+                  data=z.read(hits[0])
+                  (out/target).write_bytes(data)
+                  with (out/"input-manifest.txt").open("a") as f:
+                      f.write(f"{target}_member={hits[0]}\n{target}_bytes={len(data)}\n{target}_sha256={hashlib.sha256(data).hexdigest()}\n")
+          archive=pathlib.Path("a50.zip").read_bytes()
+          (out/"input-manifest.txt").write_text(f"archive_bytes={len(archive)}\narchive_sha256={hashlib.sha256(archive).hexdigest()}\n"+(out/"input-manifest.txt").read_text())
+          raw=(out/"dtb.img").read_bytes()
+          magic=b"\xd0\x0d\xfe\xed"
+          pos=raw.find(magic)
+          if pos<0: raise SystemExit("No FDT magic found in dtb.img")
+          size=int.from_bytes(raw[pos+4:pos+8],"big")
+          if size<40 or pos+size>len(raw): raise SystemExit("Invalid FDT totalsize")
+          (out/"reference.dtb").write_bytes(raw[pos:pos+size])
+          (out/"wrapper.txt").write_text(f"fdt_offset={pos}\nfdt_totalsize={size}\ndtb_img_bytes={len(raw)}\n")
+          PY
+          dtc -I dtb -O dts -o run36-output/reference.dts run36-output/reference.dtb 2>run36-output/dtc-warnings.txt
+
+      - name: Audit sensor declarations and reference DTB topology
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          import re, hashlib
+          out=Path("run36-output")
+          dts=(out/"reference.dts").read_text(errors="replace")
+          roots=[Path("arch/arm64/boot/dts/exynos"),Path("drivers/media"),Path("drivers/phy"),Path("drivers/regulator"),Path("drivers/clk"),Path("drivers/pinctrl"),Path("firmware")]
+          tokens=re.compile(r"IMX576|S5K3H1|S5K5E9|S5K4HA|sensor-module|sensor_i2c_ch|rear_sensor_id|front_sensor_id|mipi|csi|fimc|regulator|gpio|reset-gpios|pwdn|avdd|dvdd|iovdd|setfile|firmware",re.I)
+          lines=["RUN 36 - READ-ONLY GALAXY A50 CAMERA HARDWARE COMPATIBILITY AUDIT",
+                 "Scope: source/reference inspection only; no build, flash, device probing or source modification.",
+                 f"reference_dtb_sha256={hashlib.sha256((out/'reference.dtb').read_bytes()).hexdigest()}",""]
+          sensor_names=("IMX576","S5K3H1","S5K5E9","S5K4HA")
+          lines += ["=== SENSOR IDENTIFIER PRESENCE ==="]
+          for name in sensor_names:
+              source_hits=[]
+              for root in roots:
+                  if root.exists():
+                      for p in root.rglob("*"):
+                          if p.is_file() and p.suffix.lower() in (".c",".h",".dts",".dtsi",".cfg",".mk",".txt",".bin",".yaml",".yml"):
+                              try: s=p.read_text(errors="ignore")
+                              except OSError: continue
+                              if re.search(name,s,re.I): source_hits.append(str(p))
+              lines.append(f"{name}: source_files={len(set(source_hits))}; paths={'; '.join(sorted(set(source_hits))[:100]) or 'NONE'}")
+              lines.append(f"{name}: reference_DTB={'PRESENT' if re.search(name,dts,re.I) else 'NOT_FOUND'}")
+          lines += ["","=== REFERENCE DTB CAMERA / I2C / GPIO / REGULATOR / CSI LINES ==="]
+          for n,line in enumerate(dts.splitlines(),1):
+              if re.search(r"camera|sensor|fimc|mipi|csi|i2c|gpio|regulator|supply|clock|phy|reset|pinctrl|interrupt",line,re.I):
+                  lines.append(f"DTB {n}:{line[:260]}")
+          lines += ["","=== EXYNOS9610 DEVICE-TREE CAMERA AND BUS SOURCE ==="]
+          dtsroot=Path("arch/arm64/boot/dts/exynos")
+          if dtsroot.exists():
+              for p in sorted(dtsroot.rglob("*")):
+                  if not p.is_file() or p.suffix.lower() not in (".dts",".dtsi",".cfg"): continue
+                  try: src=p.read_text(errors="ignore")
+                  except OSError: continue
+                  hits=[(i,l) for i,l in enumerate(src.splitlines(),1) if tokens.search(l)]
+                  if hits:
+                      lines.append(f"-- {p} --")
+                      lines.extend(f"SRC {i}:{l[:260]}" for i,l in hits[:260])
+          lines += ["","=== CAMERA DRIVER REGISTRATION / SENSOR TABLES ==="]
+          for root in (Path("drivers/media"),):
+              if root.exists():
+                  for p in sorted(root.rglob("*")):
+                      if p.is_file() and p.suffix.lower() in (".c",".h",".Kconfig",".Makefile"):
+                          try: src=p.read_text(errors="ignore")
+                          except OSError: continue
+                          hits=[(i,l) for i,l in enumerate(src.splitlines(),1) if re.search(r"IMX576|S5K3H1|S5K5E9|S5K4HA|of_match_table|i2c_device_id|MODULE_DEVICE_TABLE|probe\s*\(",l,re.I)]
+                          if hits:
+                              lines.append(f"-- {p} --")
+                              lines.extend(f"DRV {i}:{l[:260]}" for i,l in hits[:180])
+          lines += ["","=== CAMERA POWER / GPIO / CLOCK / PHY SOURCE MATCHES ==="]
+          for root in (Path("drivers/media"),Path("drivers/phy"),Path("drivers/regulator"),Path("drivers/pinctrl")):
+              if root.exists():
+                  for p in sorted(root.rglob("*")):
+                      if p.is_file() and p.suffix.lower() in (".c",".h"):
+                          try: src=p.read_text(errors="ignore")
+                          except OSError: continue
+                          hits=[(i,l) for i,l in enumerate(src.splitlines(),1) if re.search(r"avdd|dvdd|iovdd|regulator_get|devm_regulator|reset-gpios|pwdn|gpio.*(set|request)|mipi|csi|dphy|phy_power_on|clk_get|clk_prepare",l,re.I)]
+                          if hits:
+                              lines.append(f"-- {p} --")
+                              lines.extend(f"HW {i}:{l[:240]}" for i,l in hits[:100])
+          lines += ["","=== SENSOR SETFILE / FIRMWARE INVENTORY ==="]
+          for root in (Path("firmware"),Path("drivers/media")):
+              if root.exists():
+                  for p in sorted(root.rglob("*")):
+                      if p.is_file() and re.search(r"setfile|sensor|imx576|s5k3h1|s5k5e9|s5k4ha|camera",p.name,re.I):
+                          lines.append(f"FILE {p} bytes={p.stat().st_size}")
+          lines += ["","=== OVERLAY / DTBO SOURCE INVENTORY ==="]
+          for p in sorted(Path("arch/arm64/boot/dts").rglob("*")):
+              if p.is_file() and (p.suffix.lower()==".dtbo" or re.search(r"overlay|dtbo",p.name,re.I)):
+                  lines.append(f"OVERLAY {p} bytes={p.stat().st_size}")
+          lines += ["","=== DTBO BUILD REGISTRATION ==="]
+          for p in sorted(dtsroot.glob("*")) if dtsroot.exists() else []:
+              if p.is_file() and p.name.lower() in ("makefile","exynos9610_dtboimg.cfg"):
+                  lines.append(f"-- {p} --")
+                  lines.extend(f"CFG {i}:{l}" for i,l in enumerate(p.read_text(errors="ignore").splitlines(),1) if re.search(r"dtbo|9610|universal|camera|overlay",l,re.I))
+          lines += ["","=== DTC WARNINGS ==="]
+          lines += (out/"dtc-warnings.txt").read_text(errors="replace").splitlines()
+          lines += ["","=== INTERPRETATION GUARDRAILS ===",
+                    "Source string presence does not prove driver registration, successful probe, correct I2C channel, working power sequence or supported camera mode.",
+                    "Absence of a sensor string in the reference DTB does not prove unsupported hardware; vendor overlays, module metadata or userspace configuration may supply it.",
+                    "Do not infer regulator voltages, GPIO polarity, memory addresses or overlay compatibility without direct matching evidence.",
+                    "This workflow performs static inspection only; actual hardware probing and camera initialization remain unverified."]
+          (out/"run36-camera-audit-report.txt").write_text("\n".join(lines)+"\n")
+          PY
+
+      - name: Collect bounded camera source and configuration evidence
+        shell: bash
+        run: |
+          set -euo pipefail
+          {
+            echo "=== SENSOR DRIVER / REGISTRATION REFERENCES ==="
+            grep -RniE 'IMX576|S5K3H1|S5K5E9|S5K4HA|sensor-module-|sensor_i2c_ch|rear_sensor_id|front_sensor_id' drivers/media arch/arm64/boot/dts/exynos 2>/dev/null | head -1500 || true
+            echo
+            echo "=== CAMERA I2C / GPIO / REGULATOR / CSI REFERENCES ==="
+            grep -RniE 'mipi.*csi|fimc.*is|sensor.*(gpio|regulator|supply|reset|pwdn)|avdd|dvdd|iovdd|reset-gpios|pwdn-gpios|i2c@[0-9a-f]+' arch/arm64/boot/dts/exynos drivers/media drivers/phy 2>/dev/null | head -2000 || true
+            echo
+            echo "=== SENSOR SETFILE / FIRMWARE FILES ==="
+            find firmware drivers/media arch/arm64/boot/dts/exynos -type f 2>/dev/null | grep -Ei 'setfile|sensor|imx576|s5k3h1|s5k5e9|s5k4ha|camera|dtbo|overlay' | sort | head -1000 || true
+            echo
+            echo "=== KCONFIG / MAKEFILE SENSOR BUILD REFERENCES ==="
+            grep -RniE 'IMX576|S5K3H1|S5K5E9|S5K4HA|fimc-is|camera' drivers/media/Kconfig drivers/media/Makefile drivers/media/platform 2>/dev/null | head -1000 || true
+          } > run36-output/camera-source-grep.txt
+          cat run36-output/input-manifest.txt
+          cat run36-output/wrapper.txt
+          cat run36-output/run36-camera-audit-report.txt
+
+      - name: Upload Run 36 read-only evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: run36-a50-camera-hardware-compatibility-audit
+          path: run36-output/
+          if-no-files-found: error
+          retention-days: 30
