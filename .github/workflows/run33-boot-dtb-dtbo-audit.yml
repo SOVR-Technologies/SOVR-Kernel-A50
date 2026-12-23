@@ -1,0 +1,196 @@
+name: Run 33 - A50 boot image, DTB and DTBO consistency audit
+
+on:
+  push:
+    branches:
+      - audit/run31-boot-dtb-reference
+    paths:
+      - '.github/workflows/run33-boot-dtb-dtbo-audit.yml'
+      - 'a50.zip'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  run33-readonly-audit:
+    name: Boot header, embedded DTB, source and DTBO audit
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - name: Checkout audit branch only
+        uses: actions/checkout@v4
+        with:
+          ref: audit/run31-boot-dtb-reference
+
+      - name: Install inspection dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y device-tree-compiler file unzip python3
+
+      - name: Extract reference images and inspect boot image layout
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -s a50.zip
+          unzip -t a50.zip
+          mkdir -p run33-output/embedded
+          python3 - <<'PY'
+          import zipfile, pathlib, hashlib, struct, json
+          out = pathlib.Path("run33-output")
+          with zipfile.ZipFile("a50.zip") as z:
+              names = z.namelist()
+              for target in ("boot.img", "dtb.img"):
+                  matches = [n for n in names if pathlib.PurePosixPath(n).name.lower() == target]
+                  if len(matches) != 1:
+                      raise SystemExit(f"Expected exactly one {target}; found {matches}")
+                  data = z.read(matches[0])
+                  if not data:
+                      raise SystemExit(f"{target} is empty")
+                  (out / target).write_bytes(data)
+                  with (out / "input-manifest.txt").open("a") as f:
+                      f.write(f"{target}_member={matches[0]}\n{target}_size={len(data)}\n{target}_sha256={hashlib.sha256(data).hexdigest()}\n")
+
+          boot = (out / "boot.img").read_bytes()
+          report = []
+          report.append("=== BOOT IMAGE ===")
+          report.append(f"file_size={len(boot)}")
+          report.append(f"sha256={hashlib.sha256(boot).hexdigest()}")
+          report.append(f"magic_at_zero={boot[:8]!r}")
+          if boot[:8] == b"ANDROID":
+              report.append("android_boot_magic=present")
+              if len(boot) >= 44:
+                  kernel_size, = struct.unpack_from("<I", boot, 8)
+                  ramdisk_size, = struct.unpack_from("<I", boot, 16)
+                  second_size, = struct.unpack_from("<I", boot, 24)
+                  page_size, = struct.unpack_from("<I", boot, 36)
+                  version = struct.unpack_from("<I", boot, 40)[0] if len(boot) >= 44 else -1
+                  report += [f"legacy_kernel_size={kernel_size}", f"legacy_ramdisk_size={ramdisk_size}", f"legacy_second_size={second_size}", f"legacy_page_size={page_size}", f"header_version_candidate={version}"]
+                  if page_size and page_size & (page_size - 1) == 0:
+                      report.append("legacy_page_size_valid_power_of_two=yes")
+                  else:
+                      report.append("legacy_page_size_valid_power_of_two=no_or_unknown")
+              if len(boot) >= 44 and struct.unpack_from("<I", boot, 40)[0] in (0, 1, 2):
+                  hv = struct.unpack_from("<I", boot, 40)[0]
+                  report.append(f"legacy_header_version={hv}")
+                  if hv == 2 and len(boot) >= 1660:
+                      dtb_size, = struct.unpack_from("<I", boot, 1648)
+                      report.append(f"header_v2_dtb_size={dtb_size}")
+          elif boot[:4] == b"VNDR":
+              report.append("vendor_boot_magic=present")
+          else:
+              report.append("android_boot_magic=not_at_offset_zero")
+
+          magic = b"\xd0\x0d\xfe\xed"
+          candidates = []
+          start = 0
+          while True:
+              pos = boot.find(magic, start)
+              if pos < 0:
+                  break
+              if pos + 8 <= len(boot):
+                  total, = struct.unpack_from(">I", boot, pos + 4)
+                  if 40 <= total <= len(boot) - pos:
+                      candidates.append((pos, total))
+              start = pos + 1
+          report.append(f"validated_fdt_candidates_in_boot={len(candidates)}")
+          for i, (pos, total) in enumerate(candidates):
+              name = f"embedded/boot-fdt-{i}.dtb"
+              (out / name).write_bytes(boot[pos:pos+total])
+              report.append(f"embedded_fdt_{i}_offset={pos}")
+              report.append(f"embedded_fdt_{i}_size={total}")
+              report.append(f"embedded_fdt_{i}_sha256={hashlib.sha256(boot[pos:pos+total]).hexdigest()}")
+          (out / "boot-layout-report.txt").write_text("\n".join(report) + "\n")
+          PY
+          file run33-output/boot.img run33-output/dtb.img | tee run33-output/file-identification.txt
+          cat run33-output/boot-layout-report.txt
+
+      - name: Validate standalone and embedded FDT structures
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import pathlib, struct, hashlib
+          out=pathlib.Path("run33-output")
+          raw=(out/"dtb.img").read_bytes()
+          magic=b"\xd0\x0d\xfe\xed"
+          off=raw.find(magic)
+          if off < 0:
+              raise SystemExit("Standalone dtb.img contains no FDT magic")
+          total,=struct.unpack_from(">I",raw,off+4)
+          if total < 40 or off+total > len(raw):
+              raise SystemExit("Standalone FDT has invalid totalsize")
+          (out/"standalone-reference.dtb").write_bytes(raw[off:off+total])
+          (out/"standalone-wrapper-report.txt").write_text(f"wrapper_offset={off}\nfdt_totalsize={total}\ntrailing_bytes={len(raw)-off-total}\nsha256={hashlib.sha256(raw[off:off+total]).hexdigest()}\n")
+          PY
+          dtc -I dtb -O dts -o run33-output/standalone-reference.dts run33-output/standalone-reference.dtb 2>run33-output/standalone-dtc-warnings.txt
+          shopt -s nullglob
+          embedded=(run33-output/embedded/*.dtb)
+          : > run33-output/embedded-comparison.txt
+          if [ "\${#embedded[@]}" -eq 0 ]; then
+            echo "RESULT=NO_VALIDATED_FDT_FOUND_IN_BOOT_IMAGE" | tee -a run33-output/embedded-comparison.txt
+            echo "This does not prove the boot partition has no device tree; the format may use a vendor-specific layout or a separate DTB partition." | tee -a run33-output/embedded-comparison.txt
+          else
+            for f in "\${embedded[@]}"; do
+              base=$(basename "$f" .dtb)
+              dtc -I dtb -O dts -o "run33-output/embedded/\${base}.dts" "$f" 2>"run33-output/embedded/\${base}-dtc-warnings.txt"
+              echo "=== $base ===" | tee -a run33-output/embedded-comparison.txt
+              sha256sum "$f" run33-output/standalone-reference.dtb | tee -a run33-output/embedded-comparison.txt
+              if cmp -s "$f" run33-output/standalone-reference.dtb; then
+                echo "BINARY_FDT_MATCH=YES" | tee -a run33-output/embedded-comparison.txt
+              else
+                echo "BINARY_FDT_MATCH=NO" | tee -a run33-output/embedded-comparison.txt
+                echo "Semantic DTS comparison is reported separately; raw differences may include ordering or generated metadata." | tee -a run33-output/embedded-comparison.txt
+              fi
+            done
+          fi
+
+      - name: Audit camera, UFS, reserved memory and DTBO source registrations
+        shell: bash
+        run: |
+          set -euo pipefail
+          {
+            echo "RUN 33 - READ-ONLY A50 BOOT/DTB/DTBO CONSISTENCY AUDIT"
+            echo "Repository: \${GITHUB_REPOSITORY}"
+            echo "Branch: \${GITHUB_REF_NAME}"
+            echo "Commit: \${GITHUB_SHA}"
+            echo
+            echo "=== INPUT MANIFEST ==="
+            cat run33-output/input-manifest.txt
+            echo
+            echo "=== BOOT LAYOUT ==="
+            cat run33-output/boot-layout-report.txt
+            echo
+            echo "=== STANDALONE FDT WRAPPER ==="
+            cat run33-output/standalone-wrapper-report.txt
+            echo
+            echo "=== EMBEDDED DTB COMPARISON ==="
+            cat run33-output/embedded-comparison.txt
+            echo
+            echo "=== CAMERA SENSOR AND BUS SOURCE DEFINITIONS ==="
+            grep -nEi 'sensor-module-|sensor_i2c_ch|rear_sensor_id|front_sensor_id|rear_second_sensor_id|rear_third_sensor_id|SENSOR_NAME_|gpio|regulator|clock' arch/arm64/boot/dts/exynos/exynos9610-universal9610-triple-camera.dtsi | head -350 || true
+            echo
+            echo "=== UFS CONTROLLER AND PHY SOURCE ==="
+            grep -nEi 'ufs|ufshc|phy|calibration|cal_' arch/arm64/boot/dts/exynos/exynos9610.dts arch/arm64/boot/dts/exynos/*ufs* 2>/dev/null | head -350 || true
+            echo
+            echo "=== RESERVED MEMORY SOURCE REGIONS ==="
+            grep -nEi 'reserved-memory|reg =|size =|alignment =|alloc-ranges|no-map|reusable|ion,heapname' arch/arm64/boot/dts/exynos/exynos9610-rmem.dtsi | head -350 || true
+            echo
+            echo "=== DTBO/OVERLAY INPUTS AND BUILD REGISTRATION ==="
+            find . -type f \( -iname '*.dtbo' -o -iname '*overlay*.dts' -o -iname '*overlay*.dtsi' -o -iname '*dtbo*.dts' \) -not -path './.git/*' -print | sort || true
+            grep -RniE 'dtbo|universal9610.*dtbo|exynos9610.*dtbo|fdtoverlay' arch/arm64/boot/dts/exynos .github/workflows 2>/dev/null | head -350 || true
+            echo
+            echo "=== DTB/DTBO MAKEFILE REGISTRATION ==="
+            grep -nEi 'exynos9610|universal9610|dtbo' arch/arm64/boot/dts/exynos/Makefile || true
+            echo
+            echo "=== DTC WARNINGS ==="
+            cat run33-output/standalone-dtc-warnings.txt
+          } | tee run33-output/run33-report.txt
+
+      - name: Upload read-only Run 33 evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: run33-a50-boot-dtb-dtbo-consistency-audit
+          path: run33-output/
+          if-no-files-found: error
+          retention-days: 30
