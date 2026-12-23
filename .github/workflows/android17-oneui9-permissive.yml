@@ -56,8 +56,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          # The upstream build script selects its MintBeta filename whenever GITHUB_REF is set.
-          # Clear only GITHUB_REF so its SOVR naming path is used; keep GitHub Actions metadata intact.
+          # Clear only GITHUB_REF so build.sh uses its SOVR package naming path.
           env -u GITHUB_REF ./build.sh --automated --device a50 --variant oneui --android 17 --permissive
 
       - name: Verify kernel configuration and outputs
@@ -65,92 +64,45 @@ jobs:
         run: |
           set -euo pipefail
 
-          echo "Checking generated boot image..."
           test -s tools/make/boot.img
-          echo "Checking generated kernel configuration file..."
           test -s .config
-          # upload-artifact excludes hidden files by default; publish a visible copy.
           cp .config kernel.config
           test -s kernel.config
 
-          echo "Checking SELinux kernel support..."
           grep -q '^CONFIG_SECURITY_SELINUX=y$' .config
-
-          # Android platform version is package metadata, not a kernel Kconfig symbol.
-          # Validate Android 17 using mint.prop below.
-          echo "Kernel configuration checks passed."
+          grep -q '^# CONFIG_RT_GROUP_SCHED is not set$' .config
 
           shopt -s nullglob
           packages=(SOVR-Kernel-*.zip)
-          if (( ${#packages[@]} != 1 )); then
-            echo "Expected exactly one SOVR flashable ZIP; found ${#packages[@]}."
-            printf '%s\\n' "${packages[@]}"
+          if (( \${#packages[@]} != 1 )); then
+            echo "Expected exactly one SOVR flashable ZIP; found \${#packages[@]}."
+            printf '%s\n' "\${packages[@]}"
             exit 1
           fi
 
-          package="${packages[0]}"
-          echo "Checking package: $package"
+          package="\${packages[0]}"
           test -s "$package"
           unzip -Z1 "$package" > "$RUNNER_TEMP/sovr-package.contents"
           grep -Fxq 'Image' "$RUNNER_TEMP/sovr-package.contents"
+
           if grep -Fxq 'dtb.img' "$RUNNER_TEMP/sovr-package.contents"; then
-            echo "Android 17 port ZIP must not replace the ROM-provided DTB."
+            echo "Android 17 port ZIP must preserve the ROM-provided DTB."
             exit 1
           fi
-          if grep -Eq '(^|/)(dtbo|dtbo.img)
-          grep -q '^ro.mint.droid.android=17$' "$RUNNER_TEMP/sovr-mint.prop"
-          grep -q '^ro.mint.droid.selinux=Permissive$' "$RUNNER_TEMP/sovr-mint.prop"
-
-          echo "Checking permissive boot command line..."
-          # Search the binary directly to avoid a strings | grep -q SIGPIPE under pipefail.
-          grep -aFq 'androidboot.selinux=permissive' tools/make/boot.img
-
-          echo "Android 17 One UI 9 permissive kernel image and ZIP verified."
-
-      - name: Upload boot image, flashable ZIP and configuration
-        uses: actions/upload-artifact@v4
-        with:
-          name: SOVR-A50-Android17-OneUI9-Permissive
-          if-no-files-found: error
-          path: |
-            tools/make/boot.img
-            SOVR-Kernel-*.zip
-            kernel.config
- "$RUNNER_TEMP/sovr-package.contents"; then
+          if grep -F -x -e 'dtbo' -e 'dtbo.img' "$RUNNER_TEMP/sovr-package.contents"; then
             echo "Unexpected DTBO payload in Android 17 port ZIP."
             exit 1
           fi
+
           unzip -p "$package" mint.sh > "$RUNNER_TEMP/sovr-mint.sh"
           grep -Fq 'Preserving existing ROM DTB partition (no DTB supplied)' "$RUNNER_TEMP/sovr-mint.sh"
-          grep -q '^# CONFIG_RT_GROUP_SCHED is not set
-          grep -q '^ro.mint.droid.android=17$' "$RUNNER_TEMP/sovr-mint.prop"
-          grep -q '^ro.mint.droid.selinux=Permissive$' "$RUNNER_TEMP/sovr-mint.prop"
 
-          echo "Checking permissive boot command line..."
-          # Search the binary directly to avoid a strings | grep -q SIGPIPE under pipefail.
-          grep -aFq 'androidboot.selinux=permissive' tools/make/boot.img
-
-          echo "Android 17 One UI 9 permissive kernel image and ZIP verified."
-
-      - name: Upload boot image, flashable ZIP and configuration
-        uses: actions/upload-artifact@v4
-        with:
-          name: SOVR-A50-Android17-OneUI9-Permissive
-          if-no-files-found: error
-          path: |
-            tools/make/boot.img
-            SOVR-Kernel-*.zip
-            kernel.config
- .config
           unzip -p "$package" mint.prop > "$RUNNER_TEMP/sovr-mint.prop"
           grep -q '^ro.mint.droid.android=17$' "$RUNNER_TEMP/sovr-mint.prop"
           grep -q '^ro.mint.droid.selinux=Permissive$' "$RUNNER_TEMP/sovr-mint.prop"
 
-          echo "Checking permissive boot command line..."
-          # Search the binary directly to avoid a strings | grep -q SIGPIPE under pipefail.
           grep -aFq 'androidboot.selinux=permissive' tools/make/boot.img
-
-          echo "Android 17 One UI 9 permissive kernel image and ZIP verified."
+          echo "Android 17 One UI 9 kernel and ROM-DTB-preserving ZIP verified."
 
       - name: Upload boot image, flashable ZIP and configuration
         uses: actions/upload-artifact@v4
