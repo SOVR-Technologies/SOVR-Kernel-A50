@@ -93,7 +93,55 @@ jobs:
           test -s "$package"
           unzip -Z1 "$package" > "$RUNNER_TEMP/sovr-package.contents"
           grep -Fxq 'Image' "$RUNNER_TEMP/sovr-package.contents"
-          grep -Fxq 'dtb.img' "$RUNNER_TEMP/sovr-package.contents"
+          if grep -Fxq 'dtb.img' "$RUNNER_TEMP/sovr-package.contents"; then
+            echo "Android 17 port ZIP must not replace the ROM-provided DTB."
+            exit 1
+          fi
+          if grep -Eq '(^|/)(dtbo|dtbo.img)
+          grep -q '^ro.mint.droid.android=17$' "$RUNNER_TEMP/sovr-mint.prop"
+          grep -q '^ro.mint.droid.selinux=Permissive$' "$RUNNER_TEMP/sovr-mint.prop"
+
+          echo "Checking permissive boot command line..."
+          # Search the binary directly to avoid a strings | grep -q SIGPIPE under pipefail.
+          grep -aFq 'androidboot.selinux=permissive' tools/make/boot.img
+
+          echo "Android 17 One UI 9 permissive kernel image and ZIP verified."
+
+      - name: Upload boot image, flashable ZIP and configuration
+        uses: actions/upload-artifact@v4
+        with:
+          name: SOVR-A50-Android17-OneUI9-Permissive
+          if-no-files-found: error
+          path: |
+            tools/make/boot.img
+            SOVR-Kernel-*.zip
+            kernel.config
+ "$RUNNER_TEMP/sovr-package.contents"; then
+            echo "Unexpected DTBO payload in Android 17 port ZIP."
+            exit 1
+          fi
+          unzip -p "$package" mint.sh > "$RUNNER_TEMP/sovr-mint.sh"
+          grep -Fq 'Preserving existing ROM DTB partition (no DTB supplied)' "$RUNNER_TEMP/sovr-mint.sh"
+          grep -q '^# CONFIG_RT_GROUP_SCHED is not set
+          grep -q '^ro.mint.droid.android=17$' "$RUNNER_TEMP/sovr-mint.prop"
+          grep -q '^ro.mint.droid.selinux=Permissive$' "$RUNNER_TEMP/sovr-mint.prop"
+
+          echo "Checking permissive boot command line..."
+          # Search the binary directly to avoid a strings | grep -q SIGPIPE under pipefail.
+          grep -aFq 'androidboot.selinux=permissive' tools/make/boot.img
+
+          echo "Android 17 One UI 9 permissive kernel image and ZIP verified."
+
+      - name: Upload boot image, flashable ZIP and configuration
+        uses: actions/upload-artifact@v4
+        with:
+          name: SOVR-A50-Android17-OneUI9-Permissive
+          if-no-files-found: error
+          path: |
+            tools/make/boot.img
+            SOVR-Kernel-*.zip
+            kernel.config
+ .config
           unzip -p "$package" mint.prop > "$RUNNER_TEMP/sovr-mint.prop"
           grep -q '^ro.mint.droid.android=17$' "$RUNNER_TEMP/sovr-mint.prop"
           grep -q '^ro.mint.droid.selinux=Permissive$' "$RUNNER_TEMP/sovr-mint.prop"
