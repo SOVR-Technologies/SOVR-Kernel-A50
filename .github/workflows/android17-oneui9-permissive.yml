@@ -64,7 +64,10 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+
+          echo "Checking generated boot image..."
           test -s tools/make/boot.img
+          echo "Checking generated kernel configuration..."
           test -s .config
           grep -q '^CONFIG_SECURITY_SELINUX=y$' .config
           grep -q '^CONFIG_MINT_PLATFORM_VERSION=17$' .config
@@ -73,17 +76,21 @@ jobs:
           packages=(SOVR-Kernel-*.zip)
           if (( ${#packages[@]} != 1 )); then
             echo "Expected exactly one SOVR flashable ZIP; found ${#packages[@]}."
-            printf '%s\n' "${packages[@]}"
+            printf '%s\\n' "${packages[@]}"
             exit 1
           fi
 
           package="${packages[0]}"
+          echo "Checking package: $package"
           test -s "$package"
           unzip -Z1 "$package" | grep -Fxq 'Image'
           unzip -Z1 "$package" | grep -Fxq 'dtb.img'
           unzip -p "$package" mint.prop | grep -q '^ro.mint.droid.android=17$'
           unzip -p "$package" mint.prop | grep -q '^ro.mint.droid.selinux=Permissive$'
-          strings tools/make/boot.img | grep -q 'androidboot.selinux=permissive'
+
+          echo "Checking permissive boot command line..."
+          # Search the binary directly to avoid a strings | grep -q SIGPIPE under pipefail.
+          grep -aFq 'androidboot.selinux=permissive' tools/make/boot.img
 
           echo "Android 17 One UI 9 permissive kernel image and ZIP verified."
 
