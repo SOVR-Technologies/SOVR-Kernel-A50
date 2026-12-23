@@ -67,10 +67,156 @@ jobs:
 
           echo "Checking generated boot image..."
           test -s tools/make/boot.img
-          echo "Checking generated kernel configuration..."
+          echo "Checking generated kernel configuration file..."
           test -s .config
-          grep -q '^CONFIG_SECURITY_SELINUX=y$' .config
-          grep -q '^CONFIG_MINT_PLATFORM_VERSION=17$' .config
+
+          echo "Checking SELinux kernel support..."
+          grep -q '^CONFIG_SECURITY_SELINUX=y
+          packages=(SOVR-Kernel-*.zip)
+          if (( ${#packages[@]} != 1 )); then
+            echo "Expected exactly one SOVR flashable ZIP; found ${#packages[@]}."
+            printf '%s\\n' "${packages[@]}"
+            exit 1
+          fi
+
+          package="${packages[0]}"
+          echo "Checking package: $package"
+          test -s "$package"
+          unzip -Z1 "$package" > "$RUNNER_TEMP/sovr-package.contents"
+          grep -Fxq 'Image' "$RUNNER_TEMP/sovr-package.contents"
+          grep -Fxq 'dtb.img' "$RUNNER_TEMP/sovr-package.contents"
+          unzip -p "$package" mint.prop > "$RUNNER_TEMP/sovr-mint.prop"
+          grep -q '^ro.mint.droid.android=17
+
+          echo "Checking permissive boot command line..."
+          # Search the binary directly to avoid a strings | grep -q SIGPIPE under pipefail.
+          grep -aFq 'androidboot.selinux=permissive' tools/make/boot.img
+
+          echo "Android 17 One UI 9 permissive kernel image and ZIP verified."
+
+      - name: Upload boot image, flashable ZIP and configuration
+        uses: actions/upload-artifact@v4
+        with:
+          name: SOVR-A50-Android17-OneUI9-Permissive
+          if-no-files-found: error
+          path: |
+            tools/make/boot.img
+            SOVR-Kernel-*.zip
+            .config
+ .config
+
+          # Android platform version is build/package metadata, not a kernel Kconfig symbol.
+          # Verify it from mint.prop below instead of expecting CONFIG_MINT_PLATFORM_VERSION.
+          echo "Kernel configuration checks passed."
+
+          shopt -s nullglob
+          packages=(SOVR-Kernel-*.zip)
+          if (( ${#packages[@]} != 1 )); then
+            echo "Expected exactly one SOVR flashable ZIP; found ${#packages[@]}."
+            printf '%s\\n' "${packages[@]}"
+            exit 1
+          fi
+
+          package="${packages[0]}"
+          echo "Checking package: $package"
+          test -s "$package"
+          unzip -Z1 "$package" | grep -Fxq 'Image'
+          unzip -Z1 "$package" | grep -Fxq 'dtb.img'
+          unzip -p "$package" mint.prop | grep -q '^ro.mint.droid.android=17$'
+          unzip -p "$package" mint.prop | grep -q '^ro.mint.droid.selinux=Permissive$'
+
+          echo "Checking permissive boot command line..."
+          # Search the binary directly to avoid a strings | grep -q SIGPIPE under pipefail.
+          grep -aFq 'androidboot.selinux=permissive' tools/make/boot.img
+
+          echo "Android 17 One UI 9 permissive kernel image and ZIP verified."
+
+      - name: Upload boot image, flashable ZIP and configuration
+        uses: actions/upload-artifact@v4
+        with:
+          name: SOVR-A50-Android17-OneUI9-Permissive
+          if-no-files-found: error
+          path: |
+            tools/make/boot.img
+            SOVR-Kernel-*.zip
+            .config
+ "$RUNNER_TEMP/sovr-mint.prop"
+          grep -q '^ro.mint.droid.selinux=Permissive
+
+          echo "Checking permissive boot command line..."
+          # Search the binary directly to avoid a strings | grep -q SIGPIPE under pipefail.
+          grep -aFq 'androidboot.selinux=permissive' tools/make/boot.img
+
+          echo "Android 17 One UI 9 permissive kernel image and ZIP verified."
+
+      - name: Upload boot image, flashable ZIP and configuration
+        uses: actions/upload-artifact@v4
+        with:
+          name: SOVR-A50-Android17-OneUI9-Permissive
+          if-no-files-found: error
+          path: |
+            tools/make/boot.img
+            SOVR-Kernel-*.zip
+            .config
+ .config
+
+          # Android platform version is build/package metadata, not a kernel Kconfig symbol.
+          # Verify it from mint.prop below instead of expecting CONFIG_MINT_PLATFORM_VERSION.
+          echo "Kernel configuration checks passed."
+
+          shopt -s nullglob
+          packages=(SOVR-Kernel-*.zip)
+          if (( ${#packages[@]} != 1 )); then
+            echo "Expected exactly one SOVR flashable ZIP; found ${#packages[@]}."
+            printf '%s\\n' "${packages[@]}"
+            exit 1
+          fi
+
+          package="${packages[0]}"
+          echo "Checking package: $package"
+          test -s "$package"
+          unzip -Z1 "$package" | grep -Fxq 'Image'
+          unzip -Z1 "$package" | grep -Fxq 'dtb.img'
+          unzip -p "$package" mint.prop | grep -q '^ro.mint.droid.android=17$'
+          unzip -p "$package" mint.prop | grep -q '^ro.mint.droid.selinux=Permissive$'
+
+          echo "Checking permissive boot command line..."
+          # Search the binary directly to avoid a strings | grep -q SIGPIPE under pipefail.
+          grep -aFq 'androidboot.selinux=permissive' tools/make/boot.img
+
+          echo "Android 17 One UI 9 permissive kernel image and ZIP verified."
+
+      - name: Upload boot image, flashable ZIP and configuration
+        uses: actions/upload-artifact@v4
+        with:
+          name: SOVR-A50-Android17-OneUI9-Permissive
+          if-no-files-found: error
+          path: |
+            tools/make/boot.img
+            SOVR-Kernel-*.zip
+            .config
+ "$RUNNER_TEMP/sovr-mint.prop"
+
+          echo "Checking permissive boot command line..."
+          # Search the binary directly to avoid a strings | grep -q SIGPIPE under pipefail.
+          grep -aFq 'androidboot.selinux=permissive' tools/make/boot.img
+
+          echo "Android 17 One UI 9 permissive kernel image and ZIP verified."
+
+      - name: Upload boot image, flashable ZIP and configuration
+        uses: actions/upload-artifact@v4
+        with:
+          name: SOVR-A50-Android17-OneUI9-Permissive
+          if-no-files-found: error
+          path: |
+            tools/make/boot.img
+            SOVR-Kernel-*.zip
+            .config
+ .config
+
+          # Android platform version is build/package metadata, not a kernel Kconfig symbol.
+          # Verify it from mint.prop below instead of expecting CONFIG_MINT_PLATFORM_VERSION.
+          echo "Kernel configuration checks passed."
 
           shopt -s nullglob
           packages=(SOVR-Kernel-*.zip)
