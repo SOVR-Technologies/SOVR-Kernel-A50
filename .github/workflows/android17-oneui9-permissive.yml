@@ -81,55 +81,100 @@ jobs:
       - name: Verify built configuration and flashable ZIP
         shell: bash
         run: |
-          set -euo pipefail
+          set -uo pipefail
+          report="verification-report.txt"
+          : > "$report"
+          failures=0
 
-          test -s tools/make/boot.img
-          test -s .config
-          cp .config kernel.config
-          test -s kernel.config
+          pass() { printf 'PASS: %s\\n' "$1" | tee -a "$report"; }
+          fail() { printf 'FAIL: %s\\n' "$1" | tee -a "$report"; failures=$((failures + 1)); }
 
-          grep -qx 'CONFIG_SECURITY_SELINUX=y' .config
-          grep -qx 'CONFIG_KSU=y' .config
-          grep -qx 'CONFIG_KSU_MANUAL_HOOK=y' .config
-          grep -qx '# CONFIG_KSU_KPROBES_HOOK is not set' .config
-          grep -qx 'CONFIG_KSU_SUSFS=y' .config
-          grep -qx 'CONFIG_KSU_SUSFS_SUS_PATH=y' .config
-          grep -qx 'CONFIG_KSU_SUSFS_SUS_MOUNT=y' .config
-          grep -qx 'CONFIG_KSU_SUSFS_SUS_KSTAT=y' .config
-          grep -qx 'CONFIG_KSU_SUSFS_TRY_UMOUNT=y' .config
+          check_file() {
+            if [[ -s "$1" ]]; then pass "$2"
+            else fail "$2 (missing or empty: $1)"; fi
+          }
+
+          check_config() {
+            local expected="$1" label="$2"
+            if [[ ! -s .config ]]; then
+              fail "$label (.config missing)"
+            elif grep -qxF "$expected" .config; then
+              pass "$label"
+            else
+              fail "$label (expected: $expected)"
+              grep -E '^(CONFIG_KSU|# CONFIG_KSU|CONFIG_SECURITY_SELINUX=)' .config | tee -a "$report" || true
+            fi
+          }
+
+          check_file tools/make/boot.img "Boot image exists"
+          check_file .config "Built kernel configuration exists"
+          if [[ -s .config ]]; then cp .config kernel.config; fi
+          check_file kernel.config "Configuration artifact copy exists"
+
+          check_config 'CONFIG_SECURITY_SELINUX=y' 'SELinux support enabled'
+          check_config 'CONFIG_KSU=y' 'KernelSU Next enabled'
+          check_config 'CONFIG_KSU_MANUAL_HOOK=y' 'KernelSU Next manual hooks enabled'
+          check_config '# CONFIG_KSU_KPROBES_HOOK is not set' 'KernelSU Next Kprobes hook disabled'
+          check_config 'CONFIG_KSU_SUSFS=y' 'SUSFS enabled'
+          check_config 'CONFIG_KSU_SUSFS_SUS_PATH=y' 'SUSFS path support enabled'
+          check_config 'CONFIG_KSU_SUSFS_SUS_MOUNT=y' 'SUSFS mount support enabled'
+          check_config 'CONFIG_KSU_SUSFS_SUS_KSTAT=y' 'SUSFS kstat support enabled'
+          check_config 'CONFIG_KSU_SUSFS_TRY_UMOUNT=y' 'SUSFS try-umount support enabled'
 
           shopt -s nullglob
           packages=(SOVR-Kernel-*.zip)
+          package=""
           if (( ${#packages[@]} != 1 )); then
-            echo "Expected exactly one SOVR flashable ZIP; found ${#packages[@]}."
-            printf '%s\\n' "${packages[@]}"
-            exit 1
+            fail "Expected exactly one SOVR flashable ZIP; found ${#packages[@]}"
+            printf '%s\\n' "${packages[@]}" | tee -a "$report"
+          else
+            package="${packages[0]}"
+            check_file "$package" "Flashable ZIP exists"
+            if [[ -s "$package" ]]; then
+              if unzip -t "$package" >> "$report" 2>&1; then pass "ZIP archive integrity"
+              else fail "ZIP archive integrity"; fi
+
+              unzip -Z1 "$package" > "$RUNNER_TEMP/sovr-package.contents"
+              if grep -Fxq 'Image' "$RUNNER_TEMP/sovr-package.contents"; then pass "ZIP contains kernel Image"
+              else fail "ZIP contains kernel Image"; fi
+
+              if grep -Fxq 'dtb.img' "$RUNNER_TEMP/sovr-package.contents"; then
+                fail "ZIP unexpectedly contains dtb.img; ROM DTB must be preserved"
+              else pass "ZIP does not replace ROM DTB"; fi
+              if grep -Fxq 'dtbo' "$RUNNER_TEMP/sovr-package.contents" || grep -Fxq 'dtbo.img' "$RUNNER_TEMP/sovr-package.contents"; then
+                fail "ZIP unexpectedly contains DTBO payload"
+              else pass "ZIP does not replace ROM DTBO"; fi
+
+              if unzip -p "$package" mint.sh > "$RUNNER_TEMP/sovr-mint.sh" && grep -Fq 'Preserving existing ROM DTB partition (no DTB supplied)' "$RUNNER_TEMP/sovr-mint.sh"; then
+                pass "Installer preserves existing ROM DTB"
+              else fail "Installer DTB-preservation guard"; fi
+
+              if unzip -p "$package" mint.prop > "$RUNNER_TEMP/sovr-mint.prop"; then
+                if grep -qxF 'ro.mint.droid.android=17' "$RUNNER_TEMP/sovr-mint.prop"; then pass "ZIP manifest targets Android 17"
+                else fail "ZIP manifest Android version"; fi
+                if grep -qxF 'ro.mint.droid.selinux=Permissive' "$RUNNER_TEMP/sovr-mint.prop"; then pass "ZIP manifest declares SELinux permissive"
+                else fail "ZIP manifest SELinux mode"; fi
+              else fail "ZIP mint.prop extraction"; fi
+            fi
           fi
 
-          package="${packages[0]}"
-          test -s "$package"
-          unzip -t "$package"
-          unzip -Z1 "$package" > "$RUNNER_TEMP/sovr-package.contents"
-          grep -Fxq 'Image' "$RUNNER_TEMP/sovr-package.contents"
+          if [[ -s tools/make/boot.img ]] && grep -aFq 'androidboot.selinux=permissive' tools/make/boot.img; then
+            pass "Boot image contains permissive SELinux command line"
+          else fail "Boot image permissive SELinux command line"; fi
 
-          if grep -Fxq 'dtb.img' "$RUNNER_TEMP/sovr-package.contents"; then
-            echo "Android 17 port ZIP must preserve the ROM-provided DTB."
-            exit 1
-          fi
-          if grep -F -x -e 'dtbo' -e 'dtbo.img' "$RUNNER_TEMP/sovr-package.contents"; then
-            echo "Unexpected DTBO payload in Android 17 port ZIP."
-            exit 1
-          fi
+          printf '\\nVerification failures: %s\\n' "$failures" | tee -a "$report"
+          if (( failures != 0 )); then exit 1; fi
+          echo "All kernel configuration, Android 17 package and ROM-DTB checks passed." | tee -a "$report"
 
-          unzip -p "$package" mint.sh > "$RUNNER_TEMP/sovr-mint.sh"
-          grep -Fq 'Preserving existing ROM DTB partition (no DTB supplied)' "$RUNNER_TEMP/sovr-mint.sh"
-
-          unzip -p "$package" mint.prop > "$RUNNER_TEMP/sovr-mint.prop"
-          grep -qx 'ro.mint.droid.android=17' "$RUNNER_TEMP/sovr-mint.prop"
-          grep -qx 'ro.mint.droid.selinux=Permissive' "$RUNNER_TEMP/sovr-mint.prop"
-
-          grep -aFq 'androidboot.selinux=permissive' tools/make/boot.img
-          echo "KernelSU Next/SUSFS configuration, Android 17 package and ROM-DTB preservation verified."
+      - name: Upload verification diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: SOVR-Run-${{ github.run_number }}-verification-diagnostics
+          if-no-files-found: warn
+          path: |
+            verification-report.txt
+            kernel.config
 
       - name: Upload boot image, flashable ZIP and configuration
         uses: actions/upload-artifact@v4
