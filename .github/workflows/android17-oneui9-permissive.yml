@@ -57,7 +57,7 @@ jobs:
         run: |
           set -euo pipefail
           # Clear only GITHUB_REF so build.sh uses its SOVR package naming path.
-          env -u GITHUB_REF ./build.sh --automated --device a50 --variant oneui --android 17 --permissive
+          env -u GITHUB_REF ./build.sh --automated --device a50 --variant oneui --android 17 --permissive --ksu
 
       - name: Verify kernel configuration and outputs
         shell: bash
@@ -70,7 +70,178 @@ jobs:
           test -s kernel.config
 
           grep -q '^CONFIG_SECURITY_SELINUX=y$' .config
-          grep -q '^# CONFIG_RT_GROUP_SCHED is not set$' .config
+          grep -q '^# CONFIG_RT_GROUP_SCHED is not set
+          shopt -s nullglob
+          packages=(SOVR-Kernel-*.zip)
+          if (( ${#packages[@]} != 1 )); then
+            echo "Expected exactly one SOVR flashable ZIP; found ${#packages[@]}."
+            printf '%s\n' "${packages[@]}"
+            exit 1
+          fi
+
+          package="${packages[0]}"
+          test -s "$package"
+          unzip -Z1 "$package" > "$RUNNER_TEMP/sovr-package.contents"
+          grep -Fxq 'Image' "$RUNNER_TEMP/sovr-package.contents"
+
+          if grep -Fxq 'dtb.img' "$RUNNER_TEMP/sovr-package.contents"; then
+            echo "Android 17 port ZIP must preserve the ROM-provided DTB."
+            exit 1
+          fi
+          if grep -F -x -e 'dtbo' -e 'dtbo.img' "$RUNNER_TEMP/sovr-package.contents"; then
+            echo "Unexpected DTBO payload in Android 17 port ZIP."
+            exit 1
+          fi
+
+          unzip -p "$package" mint.sh > "$RUNNER_TEMP/sovr-mint.sh"
+          grep -Fq 'Preserving existing ROM DTB partition (no DTB supplied)' "$RUNNER_TEMP/sovr-mint.sh"
+
+          unzip -p "$package" mint.prop > "$RUNNER_TEMP/sovr-mint.prop"
+          grep -q '^ro.mint.droid.android=17$' "$RUNNER_TEMP/sovr-mint.prop"
+          grep -q '^ro.mint.droid.selinux=Permissive$' "$RUNNER_TEMP/sovr-mint.prop"
+
+          grep -aFq 'androidboot.selinux=permissive' tools/make/boot.img
+          echo "Android 17 One UI 9 kernel and ROM-DTB-preserving ZIP verified."
+
+      - name: Upload boot image, flashable ZIP and configuration
+        uses: actions/upload-artifact@v4
+        with:
+          name: SOVR-A50-Android17-OneUI9-Permissive
+          if-no-files-found: error
+          path: |
+            tools/make/boot.img
+            SOVR-Kernel-*.zip
+            kernel.config
+ .config
+          grep -q '^CONFIG_KSU=y
+          shopt -s nullglob
+          packages=(SOVR-Kernel-*.zip)
+          if (( ${#packages[@]} != 1 )); then
+            echo "Expected exactly one SOVR flashable ZIP; found ${#packages[@]}."
+            printf '%s\n' "${packages[@]}"
+            exit 1
+          fi
+
+          package="${packages[0]}"
+          test -s "$package"
+          unzip -Z1 "$package" > "$RUNNER_TEMP/sovr-package.contents"
+          grep -Fxq 'Image' "$RUNNER_TEMP/sovr-package.contents"
+
+          if grep -Fxq 'dtb.img' "$RUNNER_TEMP/sovr-package.contents"; then
+            echo "Android 17 port ZIP must preserve the ROM-provided DTB."
+            exit 1
+          fi
+          if grep -F -x -e 'dtbo' -e 'dtbo.img' "$RUNNER_TEMP/sovr-package.contents"; then
+            echo "Unexpected DTBO payload in Android 17 port ZIP."
+            exit 1
+          fi
+
+          unzip -p "$package" mint.sh > "$RUNNER_TEMP/sovr-mint.sh"
+          grep -Fq 'Preserving existing ROM DTB partition (no DTB supplied)' "$RUNNER_TEMP/sovr-mint.sh"
+
+          unzip -p "$package" mint.prop > "$RUNNER_TEMP/sovr-mint.prop"
+          grep -q '^ro.mint.droid.android=17$' "$RUNNER_TEMP/sovr-mint.prop"
+          grep -q '^ro.mint.droid.selinux=Permissive$' "$RUNNER_TEMP/sovr-mint.prop"
+
+          grep -aFq 'androidboot.selinux=permissive' tools/make/boot.img
+          echo "Android 17 One UI 9 kernel and ROM-DTB-preserving ZIP verified."
+
+      - name: Upload boot image, flashable ZIP and configuration
+        uses: actions/upload-artifact@v4
+        with:
+          name: SOVR-A50-Android17-OneUI9-Permissive
+          if-no-files-found: error
+          path: |
+            tools/make/boot.img
+            SOVR-Kernel-*.zip
+            kernel.config
+ .config
+          grep -q '^CONFIG_KSU_MANUAL_HOOK=y
+          shopt -s nullglob
+          packages=(SOVR-Kernel-*.zip)
+          if (( ${#packages[@]} != 1 )); then
+            echo "Expected exactly one SOVR flashable ZIP; found ${#packages[@]}."
+            printf '%s\n' "${packages[@]}"
+            exit 1
+          fi
+
+          package="${packages[0]}"
+          test -s "$package"
+          unzip -Z1 "$package" > "$RUNNER_TEMP/sovr-package.contents"
+          grep -Fxq 'Image' "$RUNNER_TEMP/sovr-package.contents"
+
+          if grep -Fxq 'dtb.img' "$RUNNER_TEMP/sovr-package.contents"; then
+            echo "Android 17 port ZIP must preserve the ROM-provided DTB."
+            exit 1
+          fi
+          if grep -F -x -e 'dtbo' -e 'dtbo.img' "$RUNNER_TEMP/sovr-package.contents"; then
+            echo "Unexpected DTBO payload in Android 17 port ZIP."
+            exit 1
+          fi
+
+          unzip -p "$package" mint.sh > "$RUNNER_TEMP/sovr-mint.sh"
+          grep -Fq 'Preserving existing ROM DTB partition (no DTB supplied)' "$RUNNER_TEMP/sovr-mint.sh"
+
+          unzip -p "$package" mint.prop > "$RUNNER_TEMP/sovr-mint.prop"
+          grep -q '^ro.mint.droid.android=17$' "$RUNNER_TEMP/sovr-mint.prop"
+          grep -q '^ro.mint.droid.selinux=Permissive$' "$RUNNER_TEMP/sovr-mint.prop"
+
+          grep -aFq 'androidboot.selinux=permissive' tools/make/boot.img
+          echo "Android 17 One UI 9 kernel and ROM-DTB-preserving ZIP verified."
+
+      - name: Upload boot image, flashable ZIP and configuration
+        uses: actions/upload-artifact@v4
+        with:
+          name: SOVR-A50-Android17-OneUI9-Permissive
+          if-no-files-found: error
+          path: |
+            tools/make/boot.img
+            SOVR-Kernel-*.zip
+            kernel.config
+ .config
+          grep -q '^CONFIG_KSU_SUSFS=y
+          shopt -s nullglob
+          packages=(SOVR-Kernel-*.zip)
+          if (( ${#packages[@]} != 1 )); then
+            echo "Expected exactly one SOVR flashable ZIP; found ${#packages[@]}."
+            printf '%s\n' "${packages[@]}"
+            exit 1
+          fi
+
+          package="${packages[0]}"
+          test -s "$package"
+          unzip -Z1 "$package" > "$RUNNER_TEMP/sovr-package.contents"
+          grep -Fxq 'Image' "$RUNNER_TEMP/sovr-package.contents"
+
+          if grep -Fxq 'dtb.img' "$RUNNER_TEMP/sovr-package.contents"; then
+            echo "Android 17 port ZIP must preserve the ROM-provided DTB."
+            exit 1
+          fi
+          if grep -F -x -e 'dtbo' -e 'dtbo.img' "$RUNNER_TEMP/sovr-package.contents"; then
+            echo "Unexpected DTBO payload in Android 17 port ZIP."
+            exit 1
+          fi
+
+          unzip -p "$package" mint.sh > "$RUNNER_TEMP/sovr-mint.sh"
+          grep -Fq 'Preserving existing ROM DTB partition (no DTB supplied)' "$RUNNER_TEMP/sovr-mint.sh"
+
+          unzip -p "$package" mint.prop > "$RUNNER_TEMP/sovr-mint.prop"
+          grep -q '^ro.mint.droid.android=17$' "$RUNNER_TEMP/sovr-mint.prop"
+          grep -q '^ro.mint.droid.selinux=Permissive$' "$RUNNER_TEMP/sovr-mint.prop"
+
+          grep -aFq 'androidboot.selinux=permissive' tools/make/boot.img
+          echo "Android 17 One UI 9 kernel and ROM-DTB-preserving ZIP verified."
+
+      - name: Upload boot image, flashable ZIP and configuration
+        uses: actions/upload-artifact@v4
+        with:
+          name: SOVR-A50-Android17-OneUI9-Permissive
+          if-no-files-found: error
+          path: |
+            tools/make/boot.img
+            SOVR-Kernel-*.zip
+            kernel.config
+ .config
 
           shopt -s nullglob
           packages=(SOVR-Kernel-*.zip)
