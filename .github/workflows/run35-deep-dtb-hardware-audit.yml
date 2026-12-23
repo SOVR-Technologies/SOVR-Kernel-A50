@@ -1,0 +1,169 @@
+name: Run 35 - A50 deep DTB and hardware compatibility audit
+
+on:
+  push:
+    branches:
+      - audit/run31-boot-dtb-reference
+    paths:
+      - '.github/workflows/run35-deep-dtb-hardware-audit.yml'
+      - 'a50.zip'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  deep-readonly-audit:
+    name: DTB versus Exynos9610 source, camera, UFS, memory and DTBO
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Checkout audit branch only
+        uses: actions/checkout@v4
+        with:
+          ref: audit/run31-boot-dtb-reference
+
+      - name: Install read-only inspection tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y device-tree-compiler python3 unzip file
+
+      - name: Extract original images and decode reference DTB
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -s a50.zip
+          unzip -t a50.zip
+          mkdir -p run35-output
+          python3 - <<'PY'
+          import zipfile, pathlib, hashlib, json
+          zpath=pathlib.Path("a50.zip")
+          out=pathlib.Path("run35-output")
+          with zipfile.ZipFile(zpath) as z:
+              for target in ("boot.img","dtb.img"):
+                  hits=[n for n in z.namelist() if pathlib.PurePosixPath(n).name.lower()==target]
+                  if len(hits)!=1:
+                      raise SystemExit(f"Expected one {target}; found {hits}")
+                  data=z.read(hits[0])
+                  if not data: raise SystemExit(f"{target} empty")
+                  (out/target).write_bytes(data)
+                  with (out/"input-manifest.txt").open("a") as f:
+                      f.write(f"{target}_member={hits[0]}\n{target}_bytes={len(data)}\n{target}_sha256={hashlib.sha256(data).hexdigest()}\n")
+          (out/"input-manifest.txt").write_text(
+              f"archive_bytes={zpath.stat().st_size}\narchive_sha256={hashlib.sha256(zpath.read_bytes()).hexdigest()}\n"+
+              (out/"input-manifest.txt").read_text())
+          raw=(out/"dtb.img").read_bytes()
+          magic=b"\xd0\x0d\xfe\xed"
+          pos=raw.find(magic)
+          if pos<0: raise SystemExit("No FDT magic in dtb.img")
+          total=int.from_bytes(raw[pos+4:pos+8],"big")
+          if total<40 or pos+total>len(raw): raise SystemExit("Invalid FDT totalsize")
+          (out/"reference.dtb").write_bytes(raw[pos:pos+total])
+          (out/"wrapper.txt").write_text(f"wrapper_offset={pos}\nfdt_totalsize={total}\ntrailing_bytes={len(raw)-pos-total}\n")
+          boot=(out/"boot.img").read_bytes()
+          found=[]
+          start=0
+          while True:
+              p=boot.find(magic,start)
+              if p<0: break
+              if p+8<=len(boot):
+                  n=int.from_bytes(boot[p+4:p+8],"big")
+                  if 40<=n<=len(boot)-p: found.append((p,n))
+              start=p+1
+          (out/"boot-fdt-scan.txt").write_text(
+              f"boot_bytes={len(boot)}\nboot_magic={boot[:8]!r}\nvalidated_fdt_count={len(found)}\n"+
+              "".join(f"candidate_{i}_offset={p}\ncandidate_{i}_size={n}\n" for i,(p,n) in enumerate(found))+
+              "NOTE: zero embedded candidates is not proof that a device tree is absent; inspect boot/vendor_boot/DTB partition layout.\n")
+          PY
+          dtc -I dtb -O dts -o run35-output/reference.dts run35-output/reference.dtb 2>run35-output/reference-dtc-warnings.txt
+          file run35-output/boot.img run35-output/dtb.img > run35-output/file-identification.txt
+
+      - name: Compare DTB identity and source-tree declarations
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          import re, hashlib
+          out=Path("run35-output")
+          dts=(out/"reference.dts").read_text(errors="replace")
+          files=[
+            Path("arch/arm64/boot/dts/exynos/exynos9610.dts"),
+            Path("arch/arm64/boot/dts/exynos/exynos9610-universal9610.dts"),
+            Path("arch/arm64/boot/dts/exynos/exynos9610-universal9610-triple-camera.dtsi"),
+            Path("arch/arm64/boot/dts/exynos/exynos9610-camera.dtsi"),
+            Path("arch/arm64/boot/dts/exynos/exynos9610-rmem.dtsi"),
+            Path("arch/arm64/boot/dts/exynos/exynos9610_dtboimg.cfg"),
+            Path("arch/arm64/boot/dts/exynos/Makefile"),
+          ]
+          lines=["RUN 35 - DEEP READ-ONLY DTB/HARDWARE COMPATIBILITY AUDIT",
+                 f"reference_dtb_sha256={hashlib.sha256((out/'reference.dtb').read_bytes()).hexdigest()}",
+                 f"reference_dts_bytes={len(dts)}",""]
+          for token in ("samsung,exynos9610","exynos9610","ufs","reserved-memory","camera","sensor-module","imx576","s5k3h1","s5k5e9","s5k4ha"):
+              lines.append(f"DTB_TOKEN {token}: {'PRESENT' if token.lower() in dts.lower() else 'NOT_FOUND'}")
+          lines += ["","=== SOURCE FILE PRESENCE / HASH ==="]
+          for p in files:
+              if p.exists():
+                  data=p.read_bytes()
+                  lines.append(f"{p}: PRESENT bytes={len(data)} sha256={hashlib.sha256(data).hexdigest()}")
+              else: lines.append(f"{p}: MISSING")
+          lines += ["","=== CAMERA DTB NODE / SOURCE CROSS-REFERENCE ==="]
+          cam=files[2].read_text(errors="replace") if files[2].exists() else ""
+          for pattern in (r"sensor-module-[\w-]+",r"sensor_i2c_ch",r"rear_sensor_id",r"front_sensor_id",r"rear_second_sensor_id",r"rear_third_sensor_id",r"IMX576",r"S5K3H1",r"S5K5E9",r"S5K4HA"):
+              vals=sorted(set(re.findall(pattern,cam,re.I)))
+              lines.append(f"{pattern}: {', '.join(vals) if vals else 'NOT_FOUND'}")
+          lines += ["","=== REFERENCE DTB CAMERA NODE PATHS / SENSOR STRINGS ==="]
+          for i,line in enumerate(dts.splitlines(),1):
+              if re.search(r"camera|sensor|imx576|s5k3h1|s5k5e9|s5k4ha|i2c",line,re.I):
+                  lines.append(f"{i}:{line[:240]}")
+          lines += ["","=== UFS SOURCE AND DTB REFERENCE ==="]
+          for p in Path("arch/arm64/boot/dts/exynos").glob("*"):
+              if p.is_file() and p.suffix in (".dts",".dtsi"):
+                  s=p.read_text(errors="replace")
+                  hits=[f"{n}:{line.strip()}" for n,line in enumerate(s.splitlines(),1) if re.search(r"ufs|ufshc|ufshcd|13520000|13524000|UFS_VER|pmd.*gear|pmd.*lane",line,re.I)]
+                  if hits: lines.append(f"-- {p} --"); lines.extend(hits[:180])
+          lines += ["","=== RESERVED MEMORY SOURCE AND DTB REFERENCE ==="]
+          rp=Path("arch/arm64/boot/dts/exynos/exynos9610-rmem.dtsi")
+          if rp.exists():
+              for n,line in enumerate(rp.read_text(errors="replace").splitlines(),1):
+                  if re.search(r"reserved-memory|^[\s\w,.-]+\s*\{|reg\s*=|size\s*=|alignment\s*=|no-map|reusable|alloc-ranges|memory-region",line,re.I):
+                      lines.append(f"SRC {n}:{line}")
+          for n,line in enumerate(dts.splitlines(),1):
+              if re.search(r"reserved-memory|memory-region|no-map|reusable|reg\s*=|alignment\s*=",line,re.I):
+                  lines.append(f"DTB {n}:{line[:240]}")
+          lines += ["","=== DTBO CONFIGURATION AND BUILD REGISTRATION ==="]
+          for p in (files[5],files[6]):
+              if p.exists():
+                  lines.append(f"-- {p} --")
+                  lines.extend(f"{n}:{line}" for n,line in enumerate(p.read_text(errors="replace").splitlines(),1) if re.search(r"dtbo|9610|universal",line,re.I))
+          lines += ["","=== DTC WARNINGS ==="]
+          lines += (out/"reference-dtc-warnings.txt").read_text(errors="replace").splitlines()
+          (out/"run35-report.txt").write_text("\n".join(lines)+"\n")
+          PY
+          cat run35-output/input-manifest.txt
+          cat run35-output/wrapper.txt
+          cat run35-output/boot-fdt-scan.txt
+          cat run35-output/run35-report.txt
+
+      - name: Collect relevant driver registration evidence
+        shell: bash
+        run: |
+          set -euo pipefail
+          {
+            echo "=== CAMERA DRIVER MATCHES ==="
+            grep -RniE 'IMX576|S5K3H1|S5K5E9|S5K4HA|sensor-module-' drivers/media arch/arm64/boot/dts/exynos 2>/dev/null | head -500 || true
+            echo
+            echo "=== UFS DRIVER MATCHES ==="
+            grep -RniE '13520000|13524000|UFS_VER_0005|ufshcd|exynos.*ufs|runtime.*pm' drivers/scsi drivers/phy arch/arm64/boot/dts/exynos 2>/dev/null | head -500 || true
+            echo
+            echo "=== DTBO / OVERLAY FILES ==="
+            find arch/arm64/boot/dts -type f \( -iname '*.dtbo' -o -iname '*overlay*.dts' -o -iname '*overlay*.dtsi' -o -iname '*dtbo*.cfg' \) -print | sort
+          } > run35-output/driver-registration-evidence.txt
+
+      - name: Upload Run 35 read-only evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: run35-a50-deep-dtb-hardware-compatibility-audit
+          path: run35-output/
+          if-no-files-found: error
+          retention-days: 30
