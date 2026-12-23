@@ -219,7 +219,7 @@ show_usage() {
 	script_echo "-v, --variant <variant>   Set build variant to build the kernel for. Required."
 	script_echo " "
 	script_echo "-n, --no-clean            Do not clean and update Magisk before build."
-	script_echo "-k, --ksu                 Enable KernelSU (v0.9.5) native kernel root."
+	script_echo "-k, --ksu                 Enable the integrated KernelSU Next v3.4.2 native kernel root."
 	script_echo "-m, --magisk [canary]     Pre-root the kernel with Magisk. Optional flag to use canary builds."
 	script_echo "                          Not available for 'recovery' variant."
 	script_echo "-p, --permissive          Build kernel with SELinux fully permissive. NOT RECOMMENDED!"
