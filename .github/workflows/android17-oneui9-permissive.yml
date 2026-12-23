@@ -86,8 +86,8 @@ jobs:
           : > "$report"
           failures=0
 
-          pass() { printf 'PASS: %s\\n' "$1" | tee -a "$report"; }
-          fail() { printf 'FAIL: %s\\n' "$1" | tee -a "$report"; failures=$((failures + 1)); }
+          pass() { printf 'PASS: %s\n' "$1" | tee -a "$report"; }
+          fail() { printf 'FAIL: %s\n' "$1" | tee -a "$report"; failures=$((failures + 1)); }
 
           check_file() {
             if [[ -s "$1" ]]; then pass "$2"
@@ -126,7 +126,7 @@ jobs:
           package=""
           if (( ${#packages[@]} != 1 )); then
             fail "Expected exactly one SOVR flashable ZIP; found ${#packages[@]}"
-            printf '%s\\n' "${packages[@]}" | tee -a "$report"
+            printf '%s\n' "${packages[@]}" | tee -a "$report"
           else
             package="${packages[0]}"
             check_file "$package" "Flashable ZIP exists"
@@ -162,7 +162,7 @@ jobs:
             pass "Boot image contains permissive SELinux command line"
           else fail "Boot image permissive SELinux command line"; fi
 
-          printf '\\nVerification failures: %s\\n' "$failures" | tee -a "$report"
+          printf '\nVerification failures: %s\n' "$failures" | tee -a "$report"
           if (( failures != 0 )); then exit 1; fi
           echo "All kernel configuration, Android 17 package and ROM-DTB checks passed." | tee -a "$report"
 
